@@ -1,3 +1,4 @@
+from unittest.mock import Mock
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,50 +9,60 @@ try:
 except (ImportError, ValueError):
     Gtk = None
 else:
-    from filesort.ui.dnd import Gdk, Gtk, file_drop_target
-    from gi.repository import Gio
+    from filesort.ui.dnd import Gdk, Gtk, file_drop_target, _read_files, _accept_files
+    from gi.repository import Gio, GLib
 
 
 @unittest.skipUnless(Gtk and hasattr(Gdk, "FileList"), "GTK with Gdk.FileList required")
 class DropTests(unittest.TestCase):
-    def test_capture_and_deliver_file_list(self):
-        batches = []
+    def setUp(self):
+        self.submit = Mock(return_value=True)
+        self.error = Mock()
+        self.target = file_drop_target(self.submit, self.error)
+        self.drop = Mock()
+        self.drop.get_actions.return_value = Gdk.DragAction.MOVE
+        self.drop.get_formats.return_value = Gdk.ContentFormats.new(
+            ["application/vnd.portal.filetransfer", "text/uri-list", "x-special/gnome-copied-files"])
 
-        def submit(files):
-            batches.append([item.get_path() for item in files])
-            return len(batches) == 1
+    def deliver(self, payload):
+        stream = Gio.MemoryInputStream.new_from_data(payload)
+        self.drop.read_finish.return_value = (stream, "text/uri-list")
+        self.assertTrue(_accept_files(self.target, self.drop))
+        self.assertTrue(_read_files(self.target, self.drop, 0, 0, self.submit, self.error))
+        formats, _, _, callback = self.drop.read_async.call_args.args
+        self.assertEqual(formats, ["text/uri-list"])
+        callback(self.drop, None)
+        for _ in range(100):
+            if self.drop.finish.called:
+                break
+            GLib.MainContext.default().iteration(False)
+        self.drop.finish.assert_called_once()
 
-        target = file_drop_target(submit)
-        self.assertEqual(target.get_propagation_phase(), Gtk.PropagationPhase.CAPTURE)
-        self.assertEqual(target.get_actions(), Gdk.DragAction.COPY)
-        self.assertTrue(target.get_formats().contain_gtype(Gdk.FileList))
+    def test_dux_files_move_previews_without_acknowledging_move(self):
+        self.assertEqual(self.target.get_propagation_phase(), Gtk.PropagationPhase.CAPTURE)
+        self.assertEqual(self.target.get_actions(), Gdk.DragAction.COPY)
         with TemporaryDirectory() as directory:
             paths = [Path(directory) / name for name in ("файл 1.txt", "b#2")]
-            files = [Gio.File.new_for_uri(path.as_uri()) for path in paths]
-            selection = Gdk.FileList.new_from_array(files)
-            self.assertTrue(target.emit("drop", selection, 0., 0.))
-            self.assertEqual(batches, [[str(path) for path in paths]])
-            self.assertFalse(target.emit("drop", selection, 0., 0.))
+            self.deliver("".join(path.as_uri() + "\r\n" for path in paths).encode())
+            self.error.assert_not_called()
+            self.assertEqual([f.get_path() for f in self.submit.call_args.args[0]], list(map(str, paths)))
+            self.drop.finish.assert_called_once_with(0)
 
-    def test_initial_move_negotiates_copy_only(self):
-        from unittest.mock import Mock
-        from filesort.ui.dnd import _accept_files, _submit_files
+    def test_copy(self):
+        self.drop.get_actions.return_value = Gdk.DragAction.COPY
+        self.deliver(b"file:///tmp/test\r\n")
+        self.submit.assert_called_once()
+        self.drop.finish.assert_called_once_with(Gdk.DragAction.COPY)
 
-        submit = Mock(return_value=True)
-        target = file_drop_target(submit)
-        drop = Mock()
-        drop.get_actions.return_value = Gdk.DragAction.MOVE
-        drop.get_formats.return_value = target.get_formats()
-        self.assertTrue(_accept_files(target, drop))
-        for signal in ("enter", "motion"):
-            self.assertEqual(target.emit(signal, 1., 1.), Gdk.DragAction.COPY)
-        controller = Mock()
-        controller.get_current_drop.return_value = drop
-        value = Mock()
-        self.assertFalse(_submit_files(controller, value, 1., 1., submit))
-        submit.assert_not_called()
-        drop.get_actions.return_value = Gdk.DragAction.COPY
-        self.assertTrue(_submit_files(controller, value, 1., 1., submit))
-        submit.assert_called_once_with(value.get_files())
-        drop.get_formats.return_value = Gdk.ContentFormats.new(["text/plain"])
-        self.assertFalse(_accept_files(target, drop))
+    def test_mixed_remote_rejected(self):
+        self.deliver(b"file:///tmp/test\r\nfile://other/tmp/test\r\n")
+        self.submit.assert_not_called()
+        self.error.assert_called_once()
+        self.drop.finish.assert_called_once_with(0)
+
+    def test_file_list_fallback(self):
+        self.drop.get_formats.return_value = Gdk.ContentFormats.new_for_gtype(Gdk.FileList)
+        _read_files(self.target, self.drop, 0, 0, self.submit, self.error)
+        self.drop.read_value_async.call_args.args[-1](self.drop, None)
+        self.submit.assert_called_once_with(self.drop.read_value_finish.return_value.get_files())
+        self.drop.finish.assert_called_once_with(0)

@@ -76,7 +76,7 @@ class Window(Adw.ApplicationWindow):
         self.stack.add_titled(page, "preview", "Предпросмотр")
         self.editor = Editor(self, path, document)
         self.stack.add_titled(self.editor, "rules", "Правила")
-        self.drop_target = file_drop_target(self.submit)
+        self.drop_target = file_drop_target(self.submit, self.show_text)
         self.add_controller(self.drop_target)
 
     def show_text(self, message):
