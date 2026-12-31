@@ -60,6 +60,8 @@ def apply_confirmed(preview, path, document, batch, *, monitored=False):
         raise ValueError(reason)
     protect_config(path, preview.moves)
     with locked_journal() as journal:
+        if journal.has_batch(batch):
+            raise ValueError("Подборка уже записана в журнале.")
         if read_config(path) != document or parse_rules(document) != preview.rules:
             raise ValueError("Правила изменены. Откройте их заново.")
         if build_plan(preview.paths, preview.rules, preview.mode) != preview.entries:
@@ -77,7 +79,7 @@ def apply_confirmed(preview, path, document, batch, *, monitored=False):
 def reversible(rows):
     completed = {row.undo_of for row in rows if row.state == "completed"}
     return tuple(row for row in rows if row.undo_of is None and row.state == "completed"
-                 and row.id not in completed)
+                 and row.id not in completed and row.parents is not None)
 
 
 def undo_confirmed(rows, path):

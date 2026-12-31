@@ -313,6 +313,14 @@ class WindowTests(unittest.TestCase):
         self.wait_for(lambda: (dest / "third").exists() and not win.busy, timeout=6)
         self.assertTrue(second.exists())
         self.assertEqual(len(operations.history()), 3)
+        dest.rename(root / "original")
+        dest.mkdir()
+        fourth = src / "fourth"
+        fourth.touch()
+        self.wait_for(lambda: not panel.auto, timeout=6)
+        self.assertTrue(fourth.exists())
+        self.assertFalse((dest / "fourth").exists())
+        self.assertIn("Папка изменилась", panel.status.get_text())
         late = src / "late"
         late.touch()
         self.wait_for(lambda: late in panel.queue.pending)
@@ -331,3 +339,38 @@ class WindowTests(unittest.TestCase):
         self.assertIsNone(panel.queue)
         panel.stop()
         self.assertFalse(panel.watches)
+
+    def test_theme_tabs_and_cancel_hidden_drop(self):
+        if not Gdk.Display.get_default():
+            self.skipTest("no display")
+        from unittest.mock import Mock
+        from filesort.ui import dnd
+        app = Adw.Application(application_id="io.github.ostr1y.review",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register()
+        root = Path(self.enterContext(TemporaryDirectory()))
+        win = Window(app, (), root / "rules.json", b"", shell)
+        self.addCleanup(win.destroy)
+        win.present()
+        self.wait_for(win.get_mapped)
+        style = Adw.StyleManager.get_default()
+        self.addCleanup(style.set_color_scheme, style.get_color_scheme())
+        for dark in (True, False):
+            style.set_color_scheme(Adw.ColorScheme.FORCE_DARK if dark else Adw.ColorScheme.FORCE_LIGHT)
+            self.wait_for(lambda: style.get_dark() == dark)
+            for page in ("monitor", "history", "rules", "preview"):
+                win.stack.set_visible_child_name(page)
+                self.wait_for(win.stack.get_visible_child().get_mapped)
+            self.assertTrue(win.zone_button.grab_focus())
+            win.zone_button.set_active(True)
+            self.wait_for(win.zone.get_mapped)
+            drop = Mock()
+            drop.get_formats.return_value = Gdk.ContentFormats.new(["text/uri-list"])
+            submit, report = Mock(), Mock()
+            dnd._read_files(win.zone.drop_target, drop, 0, 0, submit, report)
+            cancel = drop.read_async.call_args.args[2]
+            win.zone_button.set_active(False)
+            self.wait_for(cancel.is_cancelled)
+            drop.finish.assert_called_once_with(0)
+            submit.assert_not_called()
+            report.assert_not_called()

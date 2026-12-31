@@ -75,3 +75,21 @@ class DropTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "preview failed"):
             self.drop.read_value_async.call_args.args[-1](self.drop, None)
         self.drop.finish.assert_called_once_with(0)
+
+    def test_timeout_cancels_and_ignores_late_uri(self):
+        from unittest.mock import patch
+        import time
+        with patch("filesort.ui.dnd._TIMEOUT_MS", 10):
+            _read_files(self.target, self.drop, 0, 0, self.submit, self.error)
+        _, _, cancel, callback = self.drop.read_async.call_args.args
+        deadline = time.monotonic() + 2
+        while not self.drop.finish.called:
+            self.assertLess(time.monotonic(), deadline)
+            GLib.MainContext.default().iteration(False)
+        self.assertTrue(cancel.is_cancelled())
+        stream = Gio.MemoryInputStream.new_from_data(b"file:///tmp/a\r\n")
+        self.drop.read_finish.return_value = (stream, "text/uri-list")
+        callback(self.drop, None)
+        self.drop.finish.assert_called_once_with(0)
+        self.submit.assert_not_called()
+        self.error.assert_called_once()

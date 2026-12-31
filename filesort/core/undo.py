@@ -18,6 +18,7 @@ def undo(journal: Journal, batch: str) -> list[int]:
         if attempt is None:
             continue
         entry = PlanEntry(move.target, Status.PLANNED, "undo", move.source,
-                          move.rule_id, move.result)
+                          move.rule_id, move.result,
+                          move.parents[2:] + move.parents[:2] if move.parents else None)
         attempts.append(_perform(journal, attempt, entry, None))
     return attempts

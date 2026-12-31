@@ -141,9 +141,15 @@ class Monitor(Gtk.Box):
                 raise ValueError("Проверьте журнал и активные правила.")
             if read_config(self.owner.editor.path) != self.owner.editor.document:
                 raise ValueError("Правила изменились. Откройте их заново.")
+            destinations = {}
             for rule in self.owner.rules:
                 if rule.enabled:
                     check_destination(rule.destination)
+                    path = Path(rule.destination).expanduser()
+                    destinations[path] = identity(path)
+            if set(destinations.values()).intersection(queue.roots.values()):
+                raise ValueError("Назначение совпадает с наблюдаемой папкой.")
+            self.destinations = destinations
         except (OSError, ValueError, RuntimeError) as exc:
             self.disable_auto(str(exc))
             return
@@ -226,6 +232,11 @@ class Monitor(Gtk.Box):
             if preview.blocked() or self.owner.history.pending:
                 self.disable_auto("Автосортировка остановлена. Проверьте план и журнал.")
                 return
+            for entry in preview.moves:
+                if (not entry.parents or entry.parents[:2] != queue.roots.get(Path(entry.source).parent)
+                        or entry.parents[2:] != self.destinations.get(Path(entry.target).parent)):
+                    self.disable_auto("Папка изменилась. Проверьте назначения и включите авто заново.")
+                    return
             for entry in preview.moves:
                 queue.remove(Path(entry.source))
             self.owner.auto_apply(preview, uuid4().hex)

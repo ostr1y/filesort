@@ -59,6 +59,8 @@ class History(Gtk.Box):
         for row in rows:
             status = {"intent": "Исход неизвестен — проверьте вручную",
                       "completed": "Выполнено", "failed": "Отказ"}[row.state]
+            if row.state == "completed" and row.parents is None and row.undo_of is None:
+                status += " · Нет снимка каталогов, возврат только вручную"
             action = f"Отмена №{row.undo_of}" if row.undo_of else "Перемещение"
             lines.append(f"№{row.id} · {action} · {status}\n{escaped(row.source)}\n"
                          f"→ {escaped(row.target)}" + (f"\n{escaped(row.error)}" if row.error else ""))

@@ -42,12 +42,17 @@ class Record:
     result: Fingerprint | None
     error: str | None
     undo_of: int | None = None
+    parents: tuple[int, int, int, int] | None = None
 
 
 class Journal:
     def __init__(self, database: sqlite3.Connection, root: Path):
         self.root = root
         self._db = database
+
+    def has_batch(self, batch: str) -> bool:
+        return self._db.execute("SELECT 1 FROM moves WHERE batch = ? LIMIT 1",
+                                (batch,)).fetchone() is not None
 
     def intent(self, batch: str, entry: PlanEntry) -> int:
         """Return only after commit. The executor must still revalidate paths."""
@@ -59,10 +64,11 @@ class Journal:
                 raise ValueError("Invalid move path")
         with self._db:
             cursor = self._db.execute(
-                """INSERT INTO moves(batch, source, target, rule_id, original)
-                   VALUES (?, ?, ?, ?, ?)""",
+                """INSERT INTO moves(batch, source, target, rule_id, original, parents)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
                 (batch, entry.source, entry.target, entry.rule_id,
-                 json.dumps(asdict(entry.fingerprint))),
+                 json.dumps(asdict(entry.fingerprint)),
+                 json.dumps(entry.parents) if entry.parents else None),
             )
             return cursor.lastrowid
 
@@ -75,13 +81,14 @@ class Journal:
             ).fetchone():
                 raise RuntimeError("Unresolved batch intent requires review")
             cursor = self._db.execute(
-                """INSERT INTO moves(batch, source, target, rule_id, original, undo_of)
-                   SELECT batch, target, source, rule_id, result, id FROM moves
+                """INSERT INTO moves(batch, source, target, rule_id, original, undo_of, parents)
+                   SELECT batch, target, source, rule_id, result, id, ? FROM moves
                    WHERE id = ? AND batch = ? AND undo_of IS NULL AND state = 'completed'
                      AND source = ? AND target = ? AND result = ?
                      AND NOT EXISTS (SELECT 1 FROM moves WHERE undo_of = ?
                                      AND state = 'completed')""",
-                (move.id, move.batch, move.source, move.target,
+                (json.dumps(move.parents[2:] + move.parents[:2]) if move.parents else None,
+                 move.id, move.batch, move.source, move.target,
                  json.dumps(asdict(move.result)), move.id),
             )
             return cursor.lastrowid if cursor.rowcount else None
@@ -106,7 +113,7 @@ class Journal:
                 raise ValueError("Unknown or already resolved move")
 
     def history(self, *, pending_only: bool = False) -> list[Record]:
-        query = """SELECT id, batch, source, target, rule_id, original, state, result, error, undo_of
+        query = """SELECT id, batch, source, target, rule_id, original, state, result, error, undo_of, parents
                    FROM moves"""
         if pending_only:
             query += " WHERE state = 'intent'"
@@ -114,7 +121,8 @@ class Journal:
         for row in self._db.execute(query + " ORDER BY id DESC"):
             original = Fingerprint(**json.loads(row[5]))
             result = Fingerprint(**json.loads(row[7])) if row[7] else None
-            records.append(Record(*row[:5], original, row[6], result, row[8], row[9]))
+            parents = tuple(json.loads(row[10])) if row[10] else None
+            records.append(Record(*row[:5], original, row[6], result, row[8], row[9], parents))
         return records
 
 
@@ -166,7 +174,10 @@ def open_journal(state_home: Path | None = None):
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(_SCHEMA)
-                if "undo_of" not in {row[1] for row in db.execute("PRAGMA table_info(moves)")}:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(moves)")}
+                if "parents" not in columns:
+                    db.execute("ALTER TABLE moves ADD COLUMN parents TEXT")
+                if "undo_of" not in columns:
                     db.execute("ALTER TABLE moves ADD COLUMN undo_of INTEGER REFERENCES moves(id)")
                 db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS active_undo ON moves(undo_of)
                               WHERE undo_of IS NOT NULL AND state != 'failed'""")

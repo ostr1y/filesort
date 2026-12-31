@@ -94,3 +94,60 @@ class OperationTests(unittest.TestCase):
                                 uuid4().hex, monitored=True)
         self.assertTrue(self.a.exists())
         self.assertEqual(len(ops.history()), 2)
+
+    def test_replaced_destination_invalidates_confirmation(self):
+        self.dest.rename(self.root / "old")
+        self.dest.mkdir()
+        with self.assertRaisesRegex(ValueError, "План изменился"):
+            self.apply(self.preview)
+        self.assertEqual(self.a.read_text(), "a")
+        self.assertFalse(ops.history())
+
+    def test_undo_refuses_replaced_original_directory(self):
+        src = self.root / "in"
+        src.mkdir()
+        self.a.rename(src / "a")
+        self.apply(self.plan(src / "a"))
+        src.rename(self.root / "old")
+        src.mkdir()
+        ops.undo_confirmed(tuple(ops.history()), self.path)
+        self.assertEqual(ops.history()[0].state, "failed")
+        self.assertFalse((src / "a").exists())
+        self.assertEqual((self.dest / "a").read_text(), "a")
+
+    def test_batch_id_cannot_be_reused_for_different_files(self):
+        ops.apply_confirmed(self.plan(self.a), self.path, self.document, "same")
+        with self.assertRaisesRegex(ValueError, "уже записана"):
+            ops.apply_confirmed(self.plan(self.b), self.path, self.document, "same")
+        self.assertEqual(len(ops.history()), 1)
+        self.assertTrue(self.b.exists())
+
+    def test_legacy_completed_row_has_no_automatic_undo(self):
+        self.apply(self.plan(self.a))
+        with open_journal() as journal, journal._db:
+            journal._db.execute("ALTER TABLE moves DROP COLUMN parents")
+        rows = tuple(ops.history())
+        self.assertFalse(ops.reversible(rows))
+        with self.assertRaises(ValueError):
+            ops.undo_confirmed(rows, self.path)
+        self.assertTrue((self.dest / "a").exists())
+
+    def test_parallel_apply_and_undo_blocked_and_recovery_after_crash(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.apply(self.plan(self.a))
+        rows = tuple(ops.history())
+        preview = self.plan(self.b)
+        with ops.locked_journal(), ThreadPoolExecutor(2) as pool:
+            jobs = (pool.submit(ops.undo_confirmed, rows, self.path),
+                    pool.submit(self.apply, preview))
+            for job in jobs:
+                with self.assertRaises(BlockingIOError):
+                    job.result(timeout=6)
+        with patch("filesort.core.journal.Journal.complete", side_effect=OSError("disk")):
+            with self.assertRaises(OSError):
+                self.apply(preview)
+        self.assertEqual(ops.history()[0].state, "intent")
+        with self.assertRaisesRegex(ValueError, "незавершённые"):
+            ops.undo_confirmed(rows, self.path)
+        self.assertEqual((self.dest / "a").read_text(), "a")
+        self.assertEqual((self.dest / "b").read_text(), "b")

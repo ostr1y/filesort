@@ -82,6 +82,11 @@ def _perform(journal: Journal, move_id: int, entry: PlanEntry,
         ):
             raise ValueError("move overlaps journal directory")
         with directory(source.parent) as src, directory(target.parent) as dst:
+            before, after = os.fstat(src), os.fstat(dst)
+            if entry.parents is None:
+                raise ValueError("Missing parent identities: manual review required")
+            if (before.st_dev, before.st_ino, after.st_dev, after.st_ino) != entry.parents:
+                raise ValueError("Parent directory replaced since preview")
             if rules is None:
                 if not stat.S_ISREG(entry.fingerprint.mode):
                     raise ValueError("Undo requires a regular file: folder contents unverified")

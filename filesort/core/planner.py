@@ -50,6 +50,7 @@ class PlanEntry:
     target: str | None = None
     rule_id: str | None = None
     fingerprint: Fingerprint | None = None
+    parents: tuple[int, int, int, int] | None = None
 
 
 def _path(value: str | Path) -> Path:
@@ -128,7 +129,9 @@ def _plan_item(
         return _entry(path, Status.ERROR, f"invalid destination: {exc}", **common)
 
     reserved.add(target)
-    return _entry(path, Status.PLANNED, "matched rule", **common)
+    parent = _safe_stat(path.parent)
+    parents = (parent.st_dev, parent.st_ino, dest_info.st_dev, dest_info.st_ino)
+    return _entry(path, Status.PLANNED, "matched rule", parents=parents, **common)
 
 
 def build_plan(
