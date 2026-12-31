@@ -41,6 +41,7 @@ class Record:
     state: str
     result: Fingerprint | None
     error: str | None
+    undo_of: int | None = None
 
 
 class Journal:
@@ -65,6 +66,26 @@ class Journal:
             )
             return cursor.lastrowid
 
+    def undo_intent(self, move: Record) -> int | None:
+        """Atomically claim a completed forward move, preserving failed attempts."""
+        with self._db:
+            self._db.execute("BEGIN IMMEDIATE")
+            if self._db.execute(
+                "SELECT 1 FROM moves WHERE batch = ? AND state = 'intent'", (move.batch,)
+            ).fetchone():
+                raise RuntimeError("Unresolved batch intent requires review")
+            cursor = self._db.execute(
+                """INSERT INTO moves(batch, source, target, rule_id, original, undo_of)
+                   SELECT batch, target, source, rule_id, result, id FROM moves
+                   WHERE id = ? AND batch = ? AND undo_of IS NULL AND state = 'completed'
+                     AND source = ? AND target = ? AND result = ?
+                     AND NOT EXISTS (SELECT 1 FROM moves WHERE undo_of = ?
+                                     AND state = 'completed')""",
+                (move.id, move.batch, move.source, move.target,
+                 json.dumps(asdict(move.result)), move.id),
+            )
+            return cursor.lastrowid if cursor.rowcount else None
+
     def complete(self, move_id: int, result: Fingerprint):
         self._finish(move_id, "completed", json.dumps(asdict(result)), None)
 
@@ -85,7 +106,7 @@ class Journal:
                 raise ValueError("Unknown or already resolved move")
 
     def history(self, *, pending_only: bool = False) -> list[Record]:
-        query = """SELECT id, batch, source, target, rule_id, original, state, result, error
+        query = """SELECT id, batch, source, target, rule_id, original, state, result, error, undo_of
                    FROM moves"""
         if pending_only:
             query += " WHERE state = 'intent'"
@@ -93,7 +114,7 @@ class Journal:
         for row in self._db.execute(query + " ORDER BY id DESC"):
             original = Fingerprint(**json.loads(row[5]))
             result = Fingerprint(**json.loads(row[7])) if row[7] else None
-            records.append(Record(*row[:5], original, row[6], result, row[8]))
+            records.append(Record(*row[:5], original, row[6], result, row[8], row[9]))
         return records
 
 
@@ -142,6 +163,12 @@ def open_journal(state_home: Path | None = None):
             db.execute("PRAGMA synchronous=EXTRA")
             if db.execute("PRAGMA synchronous").fetchone() != (3,):
                 raise RuntimeError("SQLite synchronous EXTRA unavailable")
-            db.execute(_SCHEMA)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(_SCHEMA)
+                if "undo_of" not in {row[1] for row in db.execute("PRAGMA table_info(moves)")}:
+                    db.execute("ALTER TABLE moves ADD COLUMN undo_of INTEGER REFERENCES moves(id)")
+                db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS active_undo ON moves(undo_of)
+                              WHERE undo_of IS NOT NULL AND state != 'failed'""")
             os.fsync(fd)
             yield Journal(db, root)

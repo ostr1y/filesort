@@ -65,20 +65,33 @@ def _validate(entry: PlanEntry, rules: tuple[Rule, ...], src: int, dst: int):
 
 
 def _move(journal: Journal, batch: str, entry: PlanEntry, rules: tuple[Rule, ...]) -> int:
-    move_id = journal.intent(batch, entry)
+    return _perform(journal, journal.intent(batch, entry), entry, rules)
+
+
+def _perform(journal: Journal, move_id: int, entry: PlanEntry,
+             rules: tuple[Rule, ...] | None) -> int:
+    """Execute a committed intent. Only undo uses a recorded result instead of rules."""
     uncertain = False
     try:
         source, target = Path(entry.source), Path(entry.target)
         for path, raw in ((source, entry.source), (target, entry.target)):
             raw.encode("utf-8")
-            if path.anchor != "/" or not path.name or str(path) != raw or ".." in path.parts:
+            if path.anchor != "/" or not path.name or str(path) != raw or ".." in path.parts or "\0" in raw:
                 raise ValueError("invalid absolute path")
         if journal.root.is_relative_to(source) or any(
             path.is_relative_to(journal.root) for path in (source, target)
         ):
             raise ValueError("move overlaps journal directory")
         with directory(source.parent) as src, directory(target.parent) as dst:
-            _validate(entry, rules, src, dst)
+            if rules is None:
+                if not stat.S_ISREG(entry.fingerprint.mode):
+                    raise ValueError("Undo requires a regular file: folder contents unverified")
+                if target.name != source.name or target.parent == Path("/"):
+                    raise ValueError("invalid undo destination")
+                if entry.fingerprint.device != os.fstat(dst).st_dev:
+                    raise ValueError("EXDEV: cross-device undo unsupported")
+            else:
+                _validate(entry, rules, src, dst)
             _check_directory(source.parent, src)
             _check_directory(target.parent, dst)
             if _snapshot(src, source.name) != entry.fingerprint:
