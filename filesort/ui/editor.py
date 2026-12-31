@@ -145,6 +145,8 @@ class Editor(Gtk.Box):
         self.document = save_rules(self.path, rules, self.document)
         self.window.rules = tuple(rules)
         self.window.invalidate()
+        if self.window.monitor.queue:
+            self.window.monitor.stop(message="Правила изменились. Выберите папки заново.")
         self.window.output.set_text("Правила изменены. Выберите объекты заново.")
         self.error.set_text("")
         self.refresh()

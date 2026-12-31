@@ -54,7 +54,7 @@ def protect_config(path, entries):
         raise ValueError("Нельзя перемещать открытый файл правил.")
 
 
-def apply_confirmed(preview, path, document, batch):
+def apply_confirmed(preview, path, document, batch, *, monitored=False):
     reason = preview.blocked()
     if reason:
         raise ValueError(reason)
@@ -64,6 +64,13 @@ def apply_confirmed(preview, path, document, batch):
             raise ValueError("Правила изменены. Откройте их заново.")
         if build_plan(preview.paths, preview.rules, preview.mode) != preview.entries:
             raise ValueError("План изменился. Повторите предпросмотр.")
+        if monitored:
+            # Another instance may have just restored a watched file via undo.
+            restored = {(r.target, r.result.device, r.result.inode)
+                        for r in journal.history() if r.result}
+            if any((e.source, e.fingerprint.device, e.fingerprint.inode) in restored
+                   for e in preview.moves):
+                raise ValueError("Файл уже возвращён или перемещён через журнал.")
         _execute(journal, batch, preview.entries, preview.rules)
 
 

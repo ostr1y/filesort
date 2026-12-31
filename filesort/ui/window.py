@@ -12,6 +12,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from ..core.planner import FolderMode, Status, build_plan
 from ..core import operations
 from .history import History
+from .monitor import Monitor
 from .dnd import file_drop_target
 from .editor import Editor
 from .zone import create_zone
@@ -94,6 +95,9 @@ class Window(Adw.ApplicationWindow):
         self.stack.add_titled(self.editor, "rules", "Правила")
         self.history = History(self.refresh, lambda button: self.confirm(button, True))
         self.stack.add_titled(self.history, "history", "Журнал")
+        self.monitor = Monitor(self)
+        self.stack.add_titled(self.monitor, "monitor", "Наблюдение")
+        self.connect("unrealize", lambda *_: self.monitor.stop())
         self.connect("close-request", lambda *_: self.busy and self.get_visible_dialog() is None)
         self.drop_target = file_drop_target(self.submit, self.show_text)
         self.add_controller(self.drop_target)
@@ -188,7 +192,7 @@ class Window(Adw.ApplicationWindow):
 
     def set_busy(self, busy):
         self.busy = busy
-        for widget in (self.buttons, self.editor, self.history, self.zone_button):
+        for widget in (self.buttons, self.editor, self.history, self.zone_button, self.monitor):
             widget.set_sensitive(not busy)
         self.apply_button.set_sensitive(not busy and self.preview is not None and not self.history.pending)
 
@@ -250,11 +254,20 @@ class Window(Adw.ApplicationWindow):
         self.history.notice.set_text("Выполнение…" if job else "Чтение журнала…")
         Thread(target=self.work, args=(job, batch)).start()
 
-    def work(self, job, batch):
+    def auto_apply(self, preview, batch):
+        self.set_busy(True)
+        self.monitor.status.set_text("Автосортировка…")
+        job = (operations.apply_confirmed, preview, self.editor.path, self.editor.document, batch)
+        Thread(target=self.work, args=(job, batch, True)).start()
+
+    def work(self, job, batch, automatic=False):
         message = ""
         if job:
             try:
-                job[0](*job[1:])
+                if automatic:
+                    job[0](*job[1:], monitored=True)
+                else:
+                    job[0](*job[1:])
             except Exception as exc:
                 message = f"Остановлено · {display(str(exc))}. Проверьте журнал."
         try:
@@ -275,11 +288,26 @@ class Window(Adw.ApplicationWindow):
         except Exception as exc:
             records = []
             message += f"\nЖурнал недоступен · {display(str(exc))}"
-        GLib.idle_add(self.result, records, batch, message)
+        GLib.idle_add(self.result, records, batch, message, automatic)
 
-    def result(self, records, batch, message):
+    def result(self, records, batch, message, automatic):
+        if self.monitor.queue:
+            self.monitor.queue.remember(records)
+            if automatic:
+                rows = [r for r in records if r.batch == batch]
+                if message or not rows or any(r.state != "completed" for r in rows):
+                    self.monitor.disable_auto("Автосортировка остановлена. Проверьте журнал. " + message)
+                else:
+                    self.monitor.status.set_text(f"Автосортировка включена · Перемещено: {len(rows)}")
+            elif self.monitor.auto and (message or any(r.state == "intent" for r in records)):
+                self.monitor.disable_auto("Автосортировка остановлена. Проверьте журнал.")
+        if automatic and self.stack.get_visible_child_name() == "history":
+            selected = self.history.selected()
+            if selected:
+                batch = selected[0].batch
         self.history.update(records, batch, message)
-        self.stack.set_visible_child_name("history")
+        if not automatic:
+            self.stack.set_visible_child_name("history")
         self.set_busy(False)
 
 

@@ -157,8 +157,8 @@ class WindowTests(unittest.TestCase):
                 self.assertEqual(source.read_text(), "original")
                 self.assertFalse((Path(directory) / source.name).exists())
 
-    def wait_for(self, predicate):
-        end = time.monotonic() + 3
+    def wait_for(self, predicate, timeout=3):
+        end = time.monotonic() + timeout
         while not predicate():
             self.assertLess(time.monotonic(), end)
             GLib.MainContext.default().iteration(False)
@@ -248,3 +248,86 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(win.history.undo.get_sensitive())
         self.assertEqual(target.read_text(), "data")
         self.assertFalse(source.exists())
+
+    def test_monitor_session(self):
+        if not Gdk.Display.get_default():
+            self.skipTest("no display")
+        import json
+        from unittest.mock import patch
+        from filesort.core.rules import parse_rules
+        from filesort.core import operations
+        app = Adw.Application(application_id="io.github.ostr1y.watchtest",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register()
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=str(root / "state")))
+        src, dest = root / "in", root / "out"
+        src.mkdir()
+        dest.mkdir()
+        path = root / "rules.json"
+        data = json.dumps({"version": 1, "rules": [
+            {"id": "all", "name": "All", "destination": str(dest), "match_all": True}
+        ]}).encode()
+        path.write_bytes(data)
+        win = Window(app, parse_rules(data), path, data, shell)
+        self.addCleanup(win.destroy)
+        win.present()
+        win.stack.set_visible_child_name("monitor")
+        panel = win.monitor
+        old = src / "old"
+        old.touch()
+        panel.start([src])
+        first = src / "first"
+        first.write_text("preview")
+        self.wait_for(lambda: first in panel.snapshot, timeout=6)
+        self.assertNotIn(old, panel.snapshot)
+        self.assertFalse((root / "state").exists())
+        self.assertTrue(first.exists())
+        panel.auto_button.emit("clicked")
+        self.wait_for(win.get_visible_dialog)
+        dialog = win.get_visible_dialog()
+        self.assertEqual(dialog.get_default_response(), "cancel")
+        dialog.set_close_response("enable")
+        dialog.force_close()
+        self.wait_for(lambda: panel.auto and win.get_visible_dialog() is None)
+        win.set_busy(True)
+        second = src / "second"
+        second.write_text("move")
+        self.wait_for(lambda: second in panel.queue.ready, timeout=6)
+        self.assertTrue(second.exists())
+        win.set_busy(False)
+        self.wait_for(lambda: (dest / "second").exists() and not win.busy)
+        self.assertTrue(first.exists())
+        self.assertEqual(win.stack.get_visible_child_name(), "monitor")
+        self.assertEqual(len(operations.history()), 1)
+        win.stack.set_visible_child_name("history")
+        win.history.undo.emit("clicked")
+        self.wait_for(win.get_visible_dialog)
+        dialog = win.get_visible_dialog()
+        dialog.set_close_response("confirm")
+        dialog.force_close()
+        self.wait_for(lambda: second.exists() and not win.busy)
+        self.assertEqual(second.read_text(), "move")
+        third = src / "third"
+        third.touch()
+        self.wait_for(lambda: (dest / "third").exists() and not win.busy, timeout=6)
+        self.assertTrue(second.exists())
+        self.assertEqual(len(operations.history()), 3)
+        late = src / "late"
+        late.touch()
+        self.wait_for(lambda: late in panel.queue.pending)
+        panel.stop()
+        panel.start([src])
+        self.assertFalse(panel.auto)
+        self.assertFalse(panel.queue.ready)
+        self.assertFalse(panel.queue.pending)
+        self.assertTrue(late.exists())
+        panel.auto_button.emit("clicked")
+        self.wait_for(win.get_visible_dialog)
+        win.get_visible_dialog().force_close()
+        self.wait_for(lambda: win.get_visible_dialog() is None)
+        self.assertFalse(panel.auto)
+        win.editor.commit(win.rules)
+        self.assertIsNone(panel.queue)
+        panel.stop()
+        self.assertFalse(panel.watches)

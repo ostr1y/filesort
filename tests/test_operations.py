@@ -85,3 +85,12 @@ class OperationTests(unittest.TestCase):
             ops.undo_confirmed(rows, self.path)
         self.assertTrue(self.a.exists())
         self.assertFalse(self.b.exists())
+
+    def test_background_rejects_restore_from_another_session(self):
+        self.apply(self.plan(self.a))
+        ops.undo_confirmed(tuple(ops.history()), self.path)
+        with self.assertRaisesRegex(ValueError, "журнал"):
+            ops.apply_confirmed(self.plan(self.a), self.path, self.document,
+                                uuid4().hex, monitored=True)
+        self.assertTrue(self.a.exists())
+        self.assertEqual(len(ops.history()), 2)
