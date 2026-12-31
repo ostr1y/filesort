@@ -10,6 +10,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Iterable
 
+from .config import directory as open_directory
+from .tree import tree_digest
 from .rules import FileInfo, Rule, validate_rules
 
 
@@ -51,6 +53,7 @@ class PlanEntry:
     rule_id: str | None = None
     fingerprint: Fingerprint | None = None
     parents: tuple[int, int, int, int] | None = None
+    tree: str | None = None
 
 
 def _path(value: str | Path) -> Path:
@@ -128,6 +131,11 @@ def _plan_item(
     except (OSError, ValueError, RuntimeError, UnicodeError) as exc:
         return _entry(path, Status.ERROR, f"invalid destination: {exc}", **common)
 
+    if directory:
+        if path.parent == Path("/"):
+            raise ValueError("Нельзя перемещать папки из корня файловой системы.")
+        with open_directory(path.parent) as fd:
+            common["tree"] = tree_digest(fd, path.name, fingerprint)
     reserved.add(target)
     parent = _safe_stat(path.parent)
     parents = (parent.st_dev, parent.st_ino, dest_info.st_dev, dest_info.st_ino)
@@ -139,7 +147,7 @@ def build_plan(
     rules: Iterable[Rule],
     folder_mode: FolderMode | None = None,
 ) -> tuple[PlanEntry, ...]:
-    """Read source metadata only and return a deterministic preview.
+    """Read source metadata and verify selected whole trees and return a deterministic preview.
 
     Folder mode must be explicit. No data, directories, or journal entries are
     created. Directory contents are enumerated without following symlinks.

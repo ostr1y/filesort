@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .config import directory
+from .tree import tree_digest
 from .journal import Journal
 from .planner import Fingerprint, PlanEntry, Status
 from .rules import FileInfo, Rule, validate_rules
@@ -41,13 +42,12 @@ def _snapshot(fd: int, name: str) -> Fingerprint:
 def _validate(entry: PlanEntry, rules: tuple[Rule, ...], src: int, dst: int):
     source, target = Path(entry.source), Path(entry.target)
     info = os.stat(source.name, dir_fd=src, follow_symlinks=False)
-    if stat.S_ISDIR(info.st_mode):
-        raise ValueError("Whole-folder moves disabled until folder undo is safe")
-    if not stat.S_ISREG(info.st_mode):
+    folder = stat.S_ISDIR(info.st_mode)
+    if not folder and not stat.S_ISREG(info.st_mode):
         raise ValueError("unsupported source type")
     if Fingerprint.from_stat(info) != entry.fingerprint:
         raise ValueError("source changed")
-    metadata = FileInfo(source.name, False, info.st_size, date.fromtimestamp(info.st_mtime))
+    metadata = FileInfo(source.name, folder, info.st_size, date.fromtimestamp(info.st_mtime))
     rule = next((r for r in rules if r.matches(metadata)), None)
     if rule is None or rule.id != entry.rule_id:
         raise ValueError("matching rule changed")
@@ -87,8 +87,16 @@ def _perform(journal: Journal, move_id: int, entry: PlanEntry,
                 raise ValueError("Missing parent identities: manual review required")
             if (before.st_dev, before.st_ino, after.st_dev, after.st_ino) != entry.parents:
                 raise ValueError("Parent directory replaced since preview")
+            folder = stat.S_ISDIR(entry.fingerprint.mode)
+            if folder:
+                if not entry.tree:
+                    raise ValueError("Missing folder contents snapshot")
+                if source.parent == Path("/") or target.is_relative_to(source) or source.is_relative_to(target):
+                    raise ValueError("Unsafe folder overlap")
+                if tree_digest(src, source.name, entry.fingerprint) != entry.tree:
+                    raise ValueError("Changed folder contents")
             if rules is None:
-                if not stat.S_ISREG(entry.fingerprint.mode):
+                if not folder and not stat.S_ISREG(entry.fingerprint.mode):
                     raise ValueError("Undo requires a regular file: folder contents unverified")
                 if target.name != source.name or target.parent == Path("/"):
                     raise ValueError("invalid undo destination")
@@ -122,6 +130,11 @@ def _perform(journal: Journal, move_id: int, entry: PlanEntry,
             # A rename can update ctime even when file contents are unchanged.
             if replace(result, ctime_ns=entry.fingerprint.ctime_ns) != entry.fingerprint:
                 raise ValueError("unexpected object after rename")
+            if folder:
+                if tree_digest(dst, target.name, result) != entry.tree or _snapshot(dst, target.name) != result:
+                    raise ValueError("Unexpected folder contents after rename")
+                _check_directory(source.parent, src)
+                _check_directory(target.parent, dst)
     except (OSError, ValueError, OverflowError) as exc:
         if uncertain:
             raise

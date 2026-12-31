@@ -26,16 +26,23 @@ class Preview:
         return tuple(e for e in self.entries if e.status == Status.PLANNED)
 
     def blocked(self):
-        if self.mode == FolderMode.WHOLE:
-            return "Папки целиком доступны только для предпросмотра."
         if any(e.status not in (Status.PLANNED, Status.UNCHANGED, Status.UNMATCHED)
                for e in self.entries):
             return "План содержит ошибки, пропуски или конфликты. Выберите объекты заново."
         if not self.moves:
-            return "Нет файлов для перемещения."
-        if any(not e.target or not e.fingerprint or not stat.S_ISREG(e.fingerprint.mode)
-               for e in self.moves):
-            return "Для перемещения нужны обычные файлы и полные снимки."
+            return "Нет объектов для перемещения."
+        for entry in self.moves:
+            if not entry.target or not entry.fingerprint or not entry.parents:
+                return "Нужны полные снимки объектов."
+            if stat.S_ISREG(entry.fingerprint.mode):
+                continue
+            if self.mode != FolderMode.WHOLE or not stat.S_ISDIR(entry.fingerprint.mode) or not entry.tree:
+                return "Нужен снимок содержимого папки."
+            root = Path(entry.source)
+            if any(Path(rule.destination).expanduser().is_relative_to(root) for rule in self.rules):
+                return "В папке находится каталог назначения одного из правил."
+            if any(root in Path(p).expanduser().absolute().parents for p in self.paths):
+                return "Папка и её содержимое выбраны одновременно."
         return ""
 
 
@@ -50,7 +57,7 @@ def locked_journal():
 
 def protect_config(path, entries):
     config = Path(path).expanduser().absolute()
-    if any(config in (Path(row.source), Path(row.target)) for row in entries):
+    if any(config.is_relative_to(p) for row in entries for p in (row.source, row.target)):
         raise ValueError("Нельзя перемещать открытый файл правил.")
 
 
@@ -58,6 +65,8 @@ def apply_confirmed(preview, path, document, batch, *, monitored=False):
     reason = preview.blocked()
     if reason:
         raise ValueError(reason)
+    if monitored and any(e.tree for e in preview.moves):
+        raise ValueError("Автосортировка папок запрещена.")
     protect_config(path, preview.moves)
     with locked_journal() as journal:
         if journal.has_batch(batch):
@@ -79,7 +88,8 @@ def apply_confirmed(preview, path, document, batch, *, monitored=False):
 def reversible(rows):
     completed = {row.undo_of for row in rows if row.state == "completed"}
     return tuple(row for row in rows if row.undo_of is None and row.state == "completed"
-                 and row.id not in completed and row.parents is not None)
+                 and row.id not in completed and row.parents is not None
+                 and (stat.S_ISREG(row.result.mode) or row.tree))
 
 
 def undo_confirmed(rows, path):

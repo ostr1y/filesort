@@ -43,6 +43,7 @@ class Record:
     error: str | None
     undo_of: int | None = None
     parents: tuple[int, int, int, int] | None = None
+    tree: str | None = None
 
 
 class Journal:
@@ -64,11 +65,11 @@ class Journal:
                 raise ValueError("Invalid move path")
         with self._db:
             cursor = self._db.execute(
-                """INSERT INTO moves(batch, source, target, rule_id, original, parents)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
+                """INSERT INTO moves(batch, source, target, rule_id, original, parents, tree)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
                 (batch, entry.source, entry.target, entry.rule_id,
                  json.dumps(asdict(entry.fingerprint)),
-                 json.dumps(entry.parents) if entry.parents else None),
+                 json.dumps(entry.parents) if entry.parents else None, entry.tree),
             )
             return cursor.lastrowid
 
@@ -81,8 +82,8 @@ class Journal:
             ).fetchone():
                 raise RuntimeError("Unresolved batch intent requires review")
             cursor = self._db.execute(
-                """INSERT INTO moves(batch, source, target, rule_id, original, undo_of, parents)
-                   SELECT batch, target, source, rule_id, result, id, ? FROM moves
+                """INSERT INTO moves(batch, source, target, rule_id, original, undo_of, parents, tree)
+                   SELECT batch, target, source, rule_id, result, id, ?, tree FROM moves
                    WHERE id = ? AND batch = ? AND undo_of IS NULL AND state = 'completed'
                      AND source = ? AND target = ? AND result = ?
                      AND NOT EXISTS (SELECT 1 FROM moves WHERE undo_of = ?
@@ -113,7 +114,7 @@ class Journal:
                 raise ValueError("Unknown or already resolved move")
 
     def history(self, *, pending_only: bool = False) -> list[Record]:
-        query = """SELECT id, batch, source, target, rule_id, original, state, result, error, undo_of, parents
+        query = """SELECT id, batch, source, target, rule_id, original, state, result, error, undo_of, parents, tree
                    FROM moves"""
         if pending_only:
             query += " WHERE state = 'intent'"
@@ -122,7 +123,7 @@ class Journal:
             original = Fingerprint(**json.loads(row[5]))
             result = Fingerprint(**json.loads(row[7])) if row[7] else None
             parents = tuple(json.loads(row[10])) if row[10] else None
-            records.append(Record(*row[:5], original, row[6], result, row[8], row[9], parents))
+            records.append(Record(*row[:5], original, row[6], result, row[8], row[9], parents, row[11]))
         return records
 
 
@@ -163,6 +164,8 @@ def open_journal(state_home: Path | None = None):
                 db.execute("BEGIN IMMEDIATE")
                 db.execute(_SCHEMA)
                 columns = {row[1] for row in db.execute("PRAGMA table_info(moves)")}
+                if "tree" not in columns:
+                    db.execute("ALTER TABLE moves ADD COLUMN tree TEXT")
                 if "parents" not in columns:
                     db.execute("ALTER TABLE moves ADD COLUMN parents TEXT")
                 if "undo_of" not in columns:

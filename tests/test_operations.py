@@ -59,12 +59,122 @@ class OperationTests(unittest.TestCase):
     def test_refuse_uncertain_whole_and_config(self):
         folder = self.root / "folder"
         folder.mkdir()
-        for preview in (self.plan(folder), self.plan(folder, mode=FolderMode.WHOLE),
+        for preview in (self.plan(folder), self.plan(folder, folder / "child", mode=FolderMode.WHOLE),
                         self.plan(self.path), self.plan(self.a, self.root / "missing")):
             with self.assertRaises(ValueError):
                 self.apply(preview)
         self.assertEqual(self.path.read_bytes(), self.document)
         self.assertTrue(folder.exists())
+
+    def folder_plan(self):
+        self.folder = self.root / "папка"
+        self.child = self.folder / "nested" / "data"
+        self.child.parent.mkdir(parents=True)
+        self.child.write_bytes(b"content")
+        self.moved = self.dest / self.child.relative_to(self.root)
+        return self.plan(self.folder, mode=FolderMode.WHOLE)
+
+    def test_directory_reopen_undo_and_repeat(self):
+        preview = self.folder_plan()
+        self.apply(preview)
+        rows = tuple(ops.history())
+        self.assertTrue(rows[0].tree)
+        self.assertEqual(self.moved.read_bytes(), b"content")
+        ops.undo_confirmed(rows, self.path)
+        self.assertEqual(self.child.read_bytes(), b"content")
+        with self.assertRaises(ValueError):
+            ops.undo_confirmed(tuple(ops.history()), self.path)
+        self.assertEqual(len(ops.history()), 2)
+
+    def test_directory_occupied_return_and_replaced_child(self):
+        self.apply(self.folder_plan())
+        self.folder.mkdir()
+        ops.undo_confirmed(tuple(ops.history()), self.path)
+        self.assertEqual(ops.history()[0].state, "failed")
+        self.folder.rmdir()
+        replacement = self.root / "replacement"
+        replacement.write_bytes(self.moved.read_bytes())
+        replacement.replace(self.moved)
+        ops.undo_confirmed(tuple(ops.history()), self.path)
+        self.assertEqual(ops.history()[0].state, "failed")
+        self.assertTrue(self.moved.exists())
+        self.assertFalse(self.folder.exists())
+
+    def test_directory_reject_changes_before_apply_and_undo(self):
+        preview = self.folder_plan()
+        self.child.write_text("changed")
+        with self.assertRaises(ValueError):
+            self.apply(preview)
+        self.apply(self.plan(self.folder, mode=FolderMode.WHOLE))
+        self.moved.write_text("altered")
+        ops.undo_confirmed(tuple(ops.history()), self.path)
+        self.assertEqual(ops.history()[0].state, "failed")
+        self.assertEqual(self.moved.read_text(), "altered")
+
+    def test_directory_reject_auto_overlap_config_links_and_fifo(self):
+        preview = self.folder_plan()
+        with self.assertRaises(ValueError):
+            ops.apply_confirmed(preview, self.path, self.document, "auto", monitored=True)
+        with self.assertRaises(ValueError):
+            self.apply(self.plan(self.folder, self.child, mode=FolderMode.WHOLE))
+        with self.assertRaises(ValueError):
+            ops.protect_config(self.child, preview.moves)
+        extra = self.folder / "extra"
+        for create in (lambda: extra.symlink_to(self.a), lambda: os.mkfifo(extra),
+                       lambda: os.link(self.a, extra)):
+            create()
+            self.assertTrue(self.plan(self.folder, mode=FolderMode.WHOLE).blocked())
+            extra.unlink()
+
+    def test_directory_empty_and_late_forward_conflict(self):
+        from filesort.core import executor
+
+        folder = self.root / "empty"
+        folder.mkdir()
+        target = self.dest / folder.name
+        original = executor._rename
+
+        def conflict(*args):
+            target.mkdir()
+            original(*args)
+
+        with patch.object(executor, "_rename", conflict):
+            self.apply(self.plan(folder, mode=FolderMode.WHOLE))
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(ops.history()[0].state, "failed")
+        target.rmdir()
+        self.apply(self.plan(folder, mode=FolderMode.WHOLE))
+        rows = tuple(ops.history())
+        ops.undo_confirmed(rows[:1], self.path)
+        self.assertTrue(folder.is_dir())
+        self.assertFalse(target.exists())
+
+    def test_directory_size_limit_and_nested_mount(self):
+        self.folder_plan()
+        with patch("filesort.core.tree.mount_id", side_effect=[1, 1, 2]):
+            self.assertTrue(self.plan(self.folder, mode=FolderMode.WHOLE).blocked())
+        with self.child.open("wb") as stream:
+            stream.truncate(257 * 1024 * 1024)
+        self.assertTrue(self.plan(self.folder, mode=FolderMode.WHOLE).blocked())
+
+    def test_directory_race_leaves_durable_intent(self):
+        from filesort.core import executor
+
+        self.folder_plan()
+        original = executor._rename
+
+        def race(*args):
+            self.assertTrue(ops.history()[0].tree)
+            original(*args)
+            self.moved.write_text("race")
+
+        with patch.object(executor, "_rename", race), self.assertRaises(ValueError):
+            self.apply(self.plan(self.folder, self.a, mode=FolderMode.WHOLE))
+        self.assertEqual(ops.history()[0].state, "intent")
+        self.assertEqual(self.moved.read_text(), "race")
+        self.assertTrue(self.a.exists())
+        with self.assertRaises(ValueError):
+            self.apply(self.preview)
 
     def test_lock_and_pending(self):
         with ops.locked_journal():

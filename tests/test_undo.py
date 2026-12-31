@@ -1,5 +1,6 @@
 import sqlite3
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -86,7 +87,7 @@ class UndoTests(unittest.TestCase):
         self.a.rename(folder / "a")
         # Simulate an existing F-009 record from before the directory guard.
         entry, = build_plan([folder], self.rules, FolderMode.WHOLE)
-        move_id = self.j.intent("batch", entry)
+        move_id = self.j.intent("batch", replace(entry, tree=None))
         moved = folder.rename(self.dst / "folder")
         self.j.complete(move_id, Fingerprint.from_stat(moved.stat()))
         (self.dst / "folder/a").write_text("changed")

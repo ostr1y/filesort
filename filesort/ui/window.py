@@ -226,7 +226,15 @@ class Window(Adw.ApplicationWindow):
             job = (operations.apply_confirmed, self.preview, self.editor.path,
                    self.editor.document, batch)
         self.set_busy(True)
-        body = f"Файлов: {len(moves)}. Без перезаписи. Возможен частичный результат."
+        folders = sum(bool(move.tree) for move in moves)
+        if folders and self.monitor.watches:
+            self.set_busy(False)
+            self.show_text("Перед перемещением папок целиком остановите наблюдение.")
+            return
+        body = f"Объектов: {len(moves)}. Без перезаписи. Возможен частичный результат."
+        if folders:
+            heading = "Вернуть подборку?" if reverse else "Переместить подборку?"
+            body += f" Папок со всем содержимым — {folders}."
         if reverse:
             body += f"\nПодборка {display(batch[:12])}…"
         dialog = Adw.AlertDialog(heading=heading, body=body)

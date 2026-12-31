@@ -1,5 +1,7 @@
 """GTK view for a snapshot of the durable journal."""
 
+import stat
+
 from gi.repository import Gtk
 
 from ..core.operations import reversible
@@ -61,6 +63,9 @@ class History(Gtk.Box):
                       "completed": "Выполнено", "failed": "Отказ"}[row.state]
             if row.state == "completed" and row.parents is None and row.undo_of is None:
                 status += " · Нет снимка каталогов, возврат только вручную"
+            elif (row.state == "completed" and row.undo_of is None
+                  and stat.S_ISDIR(row.result.mode) and not row.tree):
+                status += " · Нет снимка дерева, возврат только вручную"
             action = f"Отмена №{row.undo_of}" if row.undo_of else "Перемещение"
             lines.append(f"№{row.id} · {action} · {status}\n{escaped(row.source)}\n"
                          f"→ {escaped(row.target)}" + (f"\n{escaped(row.error)}" if row.error else ""))
