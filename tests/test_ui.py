@@ -125,9 +125,12 @@ class WindowTests(unittest.TestCase):
             self.assertIn("a b.txt", window.output.props.text)
             for mode, expected in (("cancel", "отменён"), ("contents", "a b.txt"),
                                    ("whole", "Без изменений")):
+                window.zone_button.set_active(True)
                 deliver(folder, zone)
                 self.assertFalse(window.submit([]))
                 self.wait_for(window.get_visible_dialog)
+                self.assertFalse(zone.get_visible())
+                self.assertFalse(window.zone_button.get_active())
                 dialog = window.get_visible_dialog()
                 dialog.set_close_response(mode)
                 dialog.force_close()

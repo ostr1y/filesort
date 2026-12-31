@@ -54,3 +54,15 @@ class ZoneTests(unittest.TestCase):
             owner.get_visible_dialog.return_value = Mock()
             self.assertFalse(submit(files))
             owner.submit.assert_called_once()
+
+    def test_dialog_dismisses_zone_until_reopened(self):
+        try:
+            from filesort.ui.window import Window
+        except (ImportError, ValueError):
+            self.skipTest("GTK and libadwaita required")
+        owner = Mock()
+        Window.dialog_changed(owner, owner, None)
+        owner.zone_button.set_active.assert_called_once_with(False)
+        owner.get_visible_dialog.return_value = None
+        Window.dialog_changed(owner, owner, None)
+        owner.zone_button.set_active.assert_called_once_with(False)

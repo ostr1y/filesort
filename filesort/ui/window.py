@@ -68,6 +68,7 @@ class Window(Adw.ApplicationWindow):
                                             tooltip_text="Показать или скрыть зону сброса")
         self.zone_button.connect("toggled", self.toggle_zone, shell)
         header.pack_start(self.zone_button)
+        self.connect("notify::visible-dialog", self.dialog_changed)
         box.append(header)
         box.append(Gtk.Label(label="Перетащите сюда файлы или папки. Предпросмотр ничего не изменит.",
                              wrap=True, justify=Gtk.Justification.CENTER))
@@ -94,6 +95,11 @@ class Window(Adw.ApplicationWindow):
             self.zone.set_visible(True)
         elif self.zone is not None:
             self.zone.set_visible(False)
+
+    def dialog_changed(self, owner, pspec):
+        # A transient window can cover an embedded Adw.Dialog on small screens.
+        if owner.get_visible_dialog() is not None:
+            self.zone_button.set_active(False)
 
     def hide_zone(self, window):
         self.zone_button.set_active(False)
