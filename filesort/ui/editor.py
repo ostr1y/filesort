@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 from uuid import uuid4
 
-from gi.repository import Adw, Gtk, Pango
+from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
 from ..core.config import check_destination, save_rules
 from ..core.profiles import MAIN
@@ -13,16 +13,25 @@ from .templates import TemplateDialog
 from .preview import detail, display
 
 
-FIELDS = {
-    "name": "Название",
-    "destination": "Каталог назначения (/… или ~/…)",
-    "extensions": "Расширения через запятую (pdf, txt)",
-    "name_glob": "Маска имени (например, отчёт-*)",
-    "min_bytes": "Минимум байт",
-    "max_bytes": "Максимум байт",
-    "modified_from": "Изменён с (ГГГГ-ММ-ДД)",
-    "modified_to": "Изменён по (ГГГГ-ММ-ДД)",
+ADVANCED = ("min_bytes", "max_bytes", "modified_from", "modified_to")
+CONDITIONS = ("extensions", "name_glob", *ADVANCED)
+
+RULE_ERRORS = {
+    "name must be a non-empty string": ("name", "Введите название правила."),
+    "destination must be a non-empty string": ("destination", "Укажите папку назначения."),
+    "extension must be a final suffix, e.g. pdf": ("extensions", "Укажите расширения через запятую, например pdf, txt."),
+    "name_glob must match a basename, not a path": ("name_glob", "Укажите маску имени без пути к папке."),
+    "size range is reversed": ("max_bytes", "Максимальный размер должен быть не меньше минимального."),
+    "date range is reversed": ("modified_to", "Конечная дата должна быть не раньше начальной."),
+    "use conditions OR explicit match_all, not both/neither": (
+        "extensions", "Задайте хотя бы одно условие или включите «Все объекты»."),
 }
+
+
+class FieldError(ValueError):
+    def __init__(self, key, message):
+        super().__init__(message)
+        self.key = key
 
 
 def rule_summary(rule):
@@ -42,10 +51,12 @@ def rule_summary(rule):
 class Form(Adw.Dialog):
     def __init__(self, editor, index):
         super().__init__(title="Новое правило" if index is None else "Изменить правило",
-                         content_width=460, content_height=640)
+                         content_width=460, content_height=580)
         self.editor = editor
         self.index = index
         self.rule = None if index is None else editor.window.rules[index]
+        self.folder_request = None
+        self.connect("closed", self.cancel_folder_request)
         layout = Adw.ToolbarView()
         self.set_child(layout)
         header = Adw.HeaderBar()
@@ -55,53 +66,211 @@ class Form(Adw.Dialog):
         header.pack_end(save)
         page = Adw.PreferencesPage()
         layout.set_content(page)
-        group = Adw.PreferencesGroup(description="Все заполненные условия действуют одновременно.")
-        page.add(group)
-        self.enabled = Adw.SwitchRow(title="Включено", active=self.rule is None or self.rule.enabled)
-        group.add(self.enabled)
+        identity = Adw.PreferencesGroup(title="Название и назначение")
+        page.add(identity)
         self.fields = {}
-        for key, title in FIELDS.items():
-            value = getattr(self.rule, key, None)
-            if key == "extensions" and value:
-                value = ", ".join(value)
-            row = Adw.EntryRow(title=title)
-            row.set_text("" if value is None or value == () else str(value))
-            group.add(row)
-            self.fields[key] = row
-        self.all = Adw.SwitchRow(title="Все объекты без условий",
-                                 active=bool(self.rule and self.rule.match_all))
-        group.add(self.all)
-        self.error = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["error"])
+        self.field_errors = {}
+        self.add_field(identity.add, "name", "Название")
+        self.add_field(identity.add, "destination", "Папка назначения (/… или ~/…)")
+        title = "Выбрать папку назначения"
+        self.folder_button = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text=title,
+                                        valign=Gtk.Align.CENTER, css_classes=["flat"])
+        self.folder_button.update_property([Gtk.AccessibleProperty.LABEL], [title])
+        self.folder_button.connect("clicked", self.choose_folder)
+        self.fields["destination"].add_suffix(self.folder_button)
+        enabled = Gtk.Box(spacing=8, valign=Gtk.Align.CENTER)
+        self.enabled = Gtk.Switch(active=self.rule is None or self.rule.enabled, valign=Gtk.Align.CENTER)
+        self.enabled.update_property([Gtk.AccessibleProperty.LABEL], ["Правило включено"])
+        enabled.append(Gtk.Label(label="_Включено", use_underline=True, mnemonic_widget=self.enabled))
+        enabled.append(self.enabled)
+        identity.set_header_suffix(enabled)
+
+        conditions = Adw.PreferencesGroup(title="Условия")
+        page.add(conditions)
+        self.all = Adw.SwitchRow(title="Все объекты", active=bool(self.rule and self.rule.match_all))
+        conditions.add(self.all)
+        self.add_field(conditions.add, "extensions", "Расширения (pdf, txt)")
+        self.add_field(conditions.add, "name_glob", "Маска имени (отчёт-*)")
+        self.advanced = Adw.ExpanderRow(title="Расширенные условия", subtitle="Размер и дата изменения")
+        conditions.add(self.advanced)
+        for key, title in (
+            ("min_bytes", "Минимальный размер (байт)"),
+            ("max_bytes", "Максимальный размер (байт)"),
+            ("modified_from", "Изменён с (ГГГГ-ММ-ДД)"),
+            ("modified_to", "Изменён по (ГГГГ-ММ-ДД)"),
+        ):
+            self.add_field(self.advanced.add_row, key, title)
+        self.all.connect("notify::active", self.update_conditions)
+        self.update_conditions()
+
+        self.error = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["error"],
+                               margin_start=12, margin_end=12)
         self.error.connect("notify::label", lambda label, _: label.set_visible(bool(label.get_text())))
         self.error.set_visible(False)
         layout.add_bottom_bar(self.error)
+        self.set_focus(self.fields["name"])
+
+    def add_field(self, add, key, title):
+        value = getattr(self.rule, key, None)
+        if key == "extensions" and value:
+            value = ", ".join(value)
+        row = Adw.EntryRow(title=title)
+        row.set_text("" if value is None or value == () else str(value))
+        add(row)
+        error = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                          css_classes=["error", "caption"], margin_start=12, margin_end=12,
+                          margin_bottom=8)
+        message = Adw.PreferencesRow(child=error, activatable=False, selectable=False, visible=False)
+        add(message)
+        self.fields[key] = row
+        self.field_errors[key] = error
+        row.connect("changed", lambda _, key=key: self.clear_field_error(key))
+
+    def clear_field_error(self, key):
+        row, error = self.fields[key], self.field_errors[key]
+        if error.get_text():
+            error.set_text("")
+            error.get_parent().set_visible(False)
+            row.remove_css_class("error")
+            row.reset_property(Gtk.AccessibleProperty.DESCRIPTION)
+
+    def show_field_error(self, key, message):
+        row, error = self.fields[key], self.field_errors[key]
+        error.set_text(message)
+        error.get_parent().set_visible(True)
+        row.add_css_class("error")
+        row.update_property([Gtk.AccessibleProperty.DESCRIPTION], [message])
+        if key in ADVANCED:
+            self.advanced.set_expanded(True)
+        viewport = row.get_ancestor(Gtk.Viewport)
+        scroll_to_focus = viewport is not None and viewport.get_scroll_to_focus()
+        if scroll_to_focus:
+            viewport.set_scroll_to_focus(False)
+        row.grab_focus_without_selecting()
+        if scroll_to_focus:
+            viewport.set_scroll_to_focus(True)
+        row.add_tick_callback(self.reveal_error, error)
+
+    def reveal_error(self, row, frame_clock, error):
+        scroll = row.get_ancestor(Gtk.ScrolledWindow)
+        if scroll is None or not error.get_visible():
+            return GLib.SOURCE_REMOVE
+        if error.get_height() <= 0:
+            return GLib.SOURCE_CONTINUE
+        row_found, row_bounds = row.compute_bounds(scroll)
+        error_found, error_bounds = error.compute_bounds(scroll)
+        if row_found and error_found:
+            adjustment = scroll.get_vadjustment()
+            offset = adjustment.get_value()
+            adjustment.clamp_page(offset + row_bounds.get_y() - 4,
+                                  offset + error_bounds.get_y() + error_bounds.get_height() + 8)
+        return GLib.SOURCE_REMOVE
+
+    def update_conditions(self, *_):
+        match_all = self.all.get_active()
+        filled = any(self.fields[key].get_text() for key in CONDITIONS)
+        if match_all:
+            message = ("При сохранении введённые условия будут исключены. "
+                       "Выключите переключатель, чтобы вернуться к ним.") if filled else "Подходит любой файл или папка."
+        else:
+            message = "Все заданные условия должны совпасть."
+        self.all.set_subtitle(message)
+        for key in CONDITIONS:
+            self.clear_field_error(key)
+            self.fields[key].set_sensitive(not match_all)
+        self.advanced.set_sensitive(not match_all)
+
+    def choose_folder(self, button):
+        if self.folder_request is not None:
+            return
+        dialog = Gtk.FileDialog(title="Папка назначения", accept_label="Выбрать")
+        try:
+            initial = Path(self.fields["destination"].get_text()).expanduser()
+            if initial.is_absolute() and ".." not in initial.parts:
+                dialog.set_initial_folder(Gio.File.new_for_path(str(initial)))
+        except (ValueError, RuntimeError):
+            pass
+        request = Gio.Cancellable()
+        self.folder_request = request
+        dialog.select_folder(self.editor.window, request, self.folder_chosen, request)
+
+    def cancel_folder_request(self, *_):
+        if self.folder_request is not None:
+            request, self.folder_request = self.folder_request, None
+            request.cancel()
+
+    def folder_chosen(self, dialog, result, request):
+        if request is not self.folder_request:
+            return
+        self.folder_request = None
+        try:
+            folder = dialog.select_folder_finish(result)
+        except GLib.Error as exc:
+            if not (exc.matches(Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED)
+                    or exc.matches(Gtk.DialogError.quark(), Gtk.DialogError.CANCELLED)):
+                self.show_field_error("destination", "Не удалось выбрать папку. Укажите путь вручную.")
+            return
+        path = folder.get_path()
+        if path is None:
+            self.show_field_error("destination", "Выберите локальную папку.")
+            return
+        self.fields["destination"].set_text(path)
+        self.clear_field_error("destination")
 
     def build(self):
-        values = {k: row.get_text() for k, row in self.fields.items()}
-        for key in ("min_bytes", "max_bytes"):
-            if values[key] and not values[key].isdecimal():
-                raise ValueError(f"{FIELDS[key]} — укажите целое неотрицательное число.")
-            values[key] = int(values[key]) if values[key] else None
-        for key in ("modified_from", "modified_to"):
-            if values[key]:
-                parsed = date.fromisoformat(values[key])
-                if parsed.isoformat() != values[key]:
-                    raise ValueError(FIELDS[key])
-                values[key] = parsed
-            else:
+        values = {key: self.fields[key].get_text() for key in ("name", "destination")}
+        match_all = self.all.get_active()
+        if not match_all:
+            values.update({key: self.fields[key].get_text() for key in CONDITIONS})
+            for key in ("min_bytes", "max_bytes"):
+                raw = values[key]
+                try:
+                    if raw and not raw.isdecimal():
+                        raise ValueError
+                    values[key] = int(raw) if raw else None
+                except ValueError:
+                    raise FieldError(key, "Укажите целое неотрицательное число байт.") from None
+            for key in ("modified_from", "modified_to"):
+                raw = values[key]
                 values[key] = None
-        values["name_glob"] = values["name_glob"] or None
-        raw = values["extensions"]
-        if self.rule and raw == ", ".join(self.rule.extensions):
-            values["extensions"] = self.rule.extensions
-        else:
-            values["extensions"] = tuple(ext.strip() for ext in raw.split(",")) if raw else ()
-        rule = Rule(id=self.rule.id if self.rule else uuid4().hex,
-                    enabled=self.enabled.get_active(), match_all=self.all.get_active(), **values)
-        check_destination(rule.destination)
+                if raw:
+                    try:
+                        parsed = date.fromisoformat(raw)
+                        if parsed.isoformat() != raw:
+                            raise ValueError
+                    except ValueError:
+                        raise FieldError(key, "Укажите существующую дату в формате ГГГГ-ММ-ДД.") from None
+                    values[key] = parsed
+            values["name_glob"] = values["name_glob"] or None
+            raw = values["extensions"]
+            if self.rule and raw == ", ".join(self.rule.extensions):
+                values["extensions"] = self.rule.extensions
+            else:
+                values["extensions"] = tuple(ext.strip() for ext in raw.split(",")) if raw else ()
+
+        try:
+            rule = Rule(id=self.rule.id if self.rule else uuid4().hex,
+                        enabled=self.enabled.get_active(), match_all=match_all, **values)
+        except ValueError as exc:
+            if str(exc) in RULE_ERRORS:
+                raise FieldError(*RULE_ERRORS[str(exc)]) from None
+            raise ValueError("Проверьте параметры правила.") from exc
+        try:
+            check_destination(rule.destination)
+        except ValueError as exc:
+            raise FieldError("destination", str(exc)) from None
+        except FileNotFoundError:
+            raise FieldError("destination", "Папка не найдена.") from None
+        except PermissionError:
+            raise FieldError("destination", "Нет доступа к папке.") from None
+        except (OSError, RuntimeError):
+            raise FieldError("destination", "Укажите доступную папку без символических ссылок.") from None
         return rule
 
     def save(self, button):
+        self.error.set_text("")
+        for key in self.fields:
+            self.clear_field_error(key)
         try:
             rule = self.build()
             rules = list(self.editor.window.rules)
@@ -110,7 +279,13 @@ class Form(Adw.Dialog):
             else:
                 rules[self.index] = rule
             self.editor.commit(rules)
-        except (ValueError, OSError, RuntimeError) as exc:
+        except FieldError as exc:
+            self.show_field_error(exc.key, str(exc))
+            return
+        except OSError:
+            self.error.set_text("Не удалось записать правила. Проверьте доступ к файлу настроек.")
+            return
+        except (ValueError, RuntimeError) as exc:
             self.error.set_text(str(exc))
             return
         self.close()
@@ -259,9 +434,11 @@ class Editor(Gtk.Box):
     def refresh(self):
         page = Adw.PreferencesPage()
         group = Adw.PreferencesGroup(title="Порядок правил",
-                                     description=f"Действует первое совпадение. Изменения сохраняются сразу в {self.path}")
+                                     description="Действует первое совпадение.",
+                                     tooltip_text=f"Файл правил · {self.path}")
         page.add(group)
-        add = Gtk.Button(label="Добавить…", valign=Gtk.Align.CENTER)
+        add = Gtk.Button(label="Добавить правило", valign=Gtk.Align.CENTER,
+                         css_classes=["suggested-action"])
         add.connect("clicked", self.edit, None)
         group.set_header_suffix(add)
         for i, rule in enumerate(self.window.rules):

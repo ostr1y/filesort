@@ -62,23 +62,26 @@ class Window(Adw.ApplicationWindow):
         self.add_breakpoint(compact)
 
         preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_bottom=12)
+        toolbar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                          margin_start=16, margin_end=16, valign=Gtk.Align.CENTER, vexpand=True)
         intro = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         intro.append(Gtk.Image(icon_name="folder-open-symbolic", pixel_size=48,
                                css_classes=["dim-label"]))
         intro.append(Gtk.Label(label="Перетащите файлы или папки", css_classes=["title-2"]))
         intro.append(Gtk.Label(label="До подтверждения файлы останутся на месте."))
-        preview.append(intro)
+        toolbar.append(intro)
         self.buttons = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
         for label, folders in (("_Файлы…", False), ("_Папки…", True)):
             button = Gtk.Button(label=label, use_underline=True)
             button.connect("clicked", self.choose, folders)
             self.buttons.append(button)
-        preview.append(self.buttons)
-        self.preview_page = preview
+        toolbar.append(self.buttons)
+        preview.append(toolbar)
+        self.preview_toolbar = toolbar
         self.intro = intro
         self.notice = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
-                                margin_start=16, margin_end=16, selectable=True, visible=False)
-        preview.append(self.notice)
+                                selectable=True, visible=False)
+        toolbar.append(self.notice)
         self.plan_view = PlanView()
         preview.append(self.plan_view)
         self.recalculate = Gtk.Button(label="Пересчитать", visible=False)
@@ -88,7 +91,6 @@ class Window(Adw.ApplicationWindow):
                                        halign=Gtk.Align.CENTER)
         self.apply_button.connect("clicked", self.confirm, False)
         preview.append(self.apply_button)
-        preview.set_valign(Gtk.Align.CENTER)
         self.selection = None
         self.preview = None
         self.stack.add_titled_with_icon(preview, "preview", "Предпросмотр", "folder-open-symbolic")
@@ -132,8 +134,13 @@ class Window(Adw.ApplicationWindow):
         self.apply_button.set_visible(False)
         self.notice.set_text(message)
         self.notice.set_visible(bool(message))
-        self.intro.set_visible(not message)
-        self.preview_page.set_valign(Gtk.Align.FILL if message else Gtk.Align.CENTER)
+        self.update_preview_toolbar()
+
+    def update_preview_toolbar(self):
+        empty = self.selection is None and not self.busy
+        self.intro.set_visible(empty)
+        self.preview_toolbar.set_vexpand(empty)
+        self.buttons.set_halign(Gtk.Align.CENTER if empty else Gtk.Align.START)
 
     def show_text(self, message):
         self.invalidate(message)
@@ -215,6 +222,7 @@ class Window(Adw.ApplicationWindow):
 
     def set_busy(self, busy):
         self.busy = busy
+        self.update_preview_toolbar()
         for widget in (self.buttons, self.editor, self.history, self.zone_button, self.monitor):
             widget.set_sensitive(not busy)
         self.apply_button.set_sensitive(not busy and self.preview is not None and not self.history.pending)
@@ -226,8 +234,6 @@ class Window(Adw.ApplicationWindow):
         if preview is not None:
             self.selection = (preview.paths, preview.mode)
             self.recalculate.set_visible(True)
-            self.intro.set_visible(False)
-            self.preview_page.set_valign(Gtk.Align.FILL)
             self.plan_view.show_plan(preview)
             reason = preview.blocked()
             if any(e.status in (Status.ERROR, Status.CONFLICT, Status.SKIPPED) for e in preview.entries):
