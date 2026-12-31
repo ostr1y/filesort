@@ -8,6 +8,7 @@ from uuid import uuid4
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
 from ..core import operations
+from .preview import explanation
 from ..core.config import check_destination, read_config
 from ..core.planner import Status, build_plan
 from ..core.watch import Queue, identity, validate_roots
@@ -173,9 +174,8 @@ class Monitor(Gtk.Box):
         self.status.set_text(message)
 
     def resume_auto(self, button):
-        if self.idle() and self.auto and self.owner.preview:
-            self.owner.invalidate()
-            self.owner.output.set_text("Ручной план сброшен.")
+        if self.idle() and self.auto and self.owner.selection:
+            self.owner.invalidate("Ручной план сброшен.")
             self.resume.set_visible(False)
 
     def idle(self):
@@ -195,9 +195,9 @@ class Monitor(Gtk.Box):
             return False
         if self.planning or not self.idle():
             return True
-        self.resume.set_visible(self.auto and self.owner.preview is not None)
+        self.resume.set_visible(self.auto and self.owner.selection is not None)
         candidates = q.automatic.intersection(q.ready)
-        automatic = bool(self.auto and candidates and self.owner.preview is None)
+        automatic = bool(self.auto and candidates and self.owner.selection is None)
         if not automatic and self.snapshot == q.ready:
             return True
         snapshot = {p: fp for p, fp in q.ready.items() if not automatic or p in candidates}
@@ -231,7 +231,7 @@ class Monitor(Gtk.Box):
                 self.status.set_text("Файл изменился или недоступен. Пропущен.")
                 return
         if automatic:
-            if not self.auto or self.owner.preview or not snapshot.keys() <= queue.automatic:
+            if not self.auto or self.owner.selection or not snapshot.keys() <= queue.automatic:
                 return
             queue.automatic.difference_update(snapshot)
             if not preview.moves and all(e.status == Status.UNMATCHED for e in preview.entries):
@@ -251,7 +251,7 @@ class Monitor(Gtk.Box):
         self.snapshot = snapshot
         self.review.set_sensitive(bool(snapshot))
         self.output.set_text("\n".join(f"{e.source!r} → {e.target!r}" if e.status == Status.PLANNED
-                                      else f"{e.source!r} · {e.reason}" for e in preview.entries))
+                                      else f"{e.source!r} · {explanation(e)}" for e in preview.entries))
 
     def open_plan(self, button):
         if self.queue and self.snapshot and self.snapshot == self.queue.ready and self.idle():

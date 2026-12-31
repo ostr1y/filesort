@@ -7,10 +7,13 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
 from ..core.planner import FolderMode, Status, build_plan
 from ..core import operations
+from ..core.config import directory, read_config
+from ..core.profiles import index_at
+from .preview import PlanView, display
 from .history import History
 from .monitor import Monitor
 from .dnd import file_drop_target
@@ -18,43 +21,11 @@ from .editor import Editor
 from .zone import create_zone
 
 
-LABELS = {
-    Status.PLANNED: "Запланировано",
-    Status.CONFLICT: "Конфликт",
-    Status.UNMATCHED: "Нет подходящего правила",
-    Status.UNCHANGED: "Без изменений",
-    Status.SKIPPED: "Пропущено",
-    Status.ERROR: "Ошибка",
-}
-
-
 def local_paths(files):
     paths = tuple(item.get_path() for item in files)
     if not paths or not all(paths):
         raise ValueError("Выберите только локальные файлы и папки.")
     return paths
-
-
-def display(value):
-    # Escape control characters and undecodable Linux filenames before GTK.
-    return repr(value)[1:-1]
-
-
-def describe(entry):
-    lines = [f"{LABELS[entry.status]}  ·  {display(entry.source)}"]
-    if entry.target:
-        lines.append(f"→ {display(entry.target)}")
-    if entry.rule_id:
-        lines.append(f"Правило · {display(entry.rule_id)}")
-    if entry.status in (Status.ERROR, Status.CONFLICT, Status.SKIPPED):
-        lines.append(display(entry.reason))
-    return "\n".join(lines)
-
-
-def text_page():
-    view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
-                        left_margin=20, right_margin=20, top_margin=16, bottom_margin=16)
-    return Gtk.ScrolledWindow(child=view, vexpand=True), view.get_buffer()
 
 
 class Window(Adw.ApplicationWindow):
@@ -103,21 +74,22 @@ class Window(Adw.ApplicationWindow):
             button.connect("clicked", self.choose, folders)
             self.buttons.append(button)
         preview.append(self.buttons)
-        page, self.output = text_page()
-        preview.append(page)
-        self.apply_button = Gtk.Button(label="Переместить…", sensitive=False, halign=Gtk.Align.CENTER)
+        self.preview_page = preview
+        self.intro = intro
+        self.notice = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                                margin_start=16, margin_end=16, selectable=True, visible=False)
+        preview.append(self.notice)
+        self.plan_view = PlanView()
+        preview.append(self.plan_view)
+        self.recalculate = Gtk.Button(label="Пересчитать", visible=False)
+        self.recalculate.connect("clicked", self.rebuild)
+        self.buttons.append(self.recalculate)
+        self.apply_button = Gtk.Button(label="Переместить…", sensitive=False, visible=False,
+                                       halign=Gtk.Align.CENTER)
         self.apply_button.connect("clicked", self.confirm, False)
         preview.append(self.apply_button)
-
-        def update_preview(buffer):
-            empty = not buffer.get_char_count()
-            intro.set_visible(empty)
-            preview.set_valign(Gtk.Align.CENTER if empty else Gtk.Align.FILL)
-            page.set_visible(not empty)
-            self.apply_button.set_visible(not empty)
-
-        self.output.connect("changed", update_preview)
-        update_preview(self.output)
+        preview.set_valign(Gtk.Align.CENTER)
+        self.selection = None
         self.preview = None
         self.stack.add_titled_with_icon(preview, "preview", "Предпросмотр", "folder-open-symbolic")
         self.editor = Editor(self, path, document, profiles, compact)
@@ -150,14 +122,29 @@ class Window(Adw.ApplicationWindow):
         self.zone_button.set_active(False)
         return True
 
-    def invalidate(self):
+    def invalidate(self, message="", *, retain=False):
         self.preview = None
+        if not retain:
+            self.selection = None
+        self.plan_view.clear()
+        self.recalculate.set_visible(self.selection is not None)
         self.apply_button.set_sensitive(False)
+        self.apply_button.set_visible(False)
+        self.notice.set_text(message)
+        self.notice.set_visible(bool(message))
+        self.intro.set_visible(not message)
+        self.preview_page.set_valign(Gtk.Align.FILL if message else Gtk.Align.CENTER)
 
     def show_text(self, message):
-        self.invalidate()
+        self.invalidate(message)
         self.stack.set_visible_child_name("preview")
-        self.output.set_text(message)
+
+    def rebuild(self, button):
+        if self.busy or self.get_visible_dialog() or self.selection is None:
+            return
+        paths, mode = self.selection
+        self.set_busy(True)
+        self.start(paths, mode, recheck=True)
 
     def choose(self, button, folders):
         dialog = Gtk.FileDialog()
@@ -184,20 +171,27 @@ class Window(Adw.ApplicationWindow):
         self.start(paths)
         return True
 
-    def start(self, paths, mode=None):
+    def start(self, paths, mode=None, *, recheck=False):
         self.show_text("Подготовка предпросмотра…")
-        Thread(target=self.plan, args=(paths, mode), daemon=True).start()
+        config = (self.editor.path, self.editor.document, self.editor.profiles) if recheck else None
+        Thread(target=self.plan, args=(paths, mode, self.rules, config), daemon=True).start()
 
-    def plan(self, paths, mode):
+    def plan(self, paths, mode, rules, config):
         try:
-            entries = build_plan(paths, self.rules, mode)
+            if config:
+                path, document, profiles = config
+                if profiles:
+                    with directory(profiles.root) as fd:
+                        if index_at(fd) != profiles.original:
+                            raise ValueError("Профили изменены извне. Откройте приложение заново.")
+                if read_config(path) != document:
+                    raise ValueError("Правила изменены извне. Откройте приложение заново.")
+            entries = build_plan(paths, rules, mode)
             if any(item.status == Status.NEEDS_CHOICE for item in entries):
                 GLib.idle_add(self.ask_mode, paths)
                 return
-            preview = operations.Preview(paths, mode, self.rules, entries)
-            count = sum(item.status == Status.PLANNED for item in entries)
-            message = f"Всего записей · {len(entries)}    К перемещению · {count}\n\n"
-            message += "\n\n".join(map(describe, entries))
+            preview = operations.Preview(paths, mode, rules, entries)
+            message = ""
         except Exception as exc:
             preview = None
             message = f"Ошибка предпросмотра · {display(str(exc))}"
@@ -226,10 +220,24 @@ class Window(Adw.ApplicationWindow):
         self.apply_button.set_sensitive(not busy and self.preview is not None and not self.history.pending)
 
     def finish(self, message, preview=None):
-        reason = preview.blocked() if preview else ""
-        self.show_text(f"{reason}\n\n{message}" if reason else message)
-        if preview and not reason:
-            self.preview = preview
+        self.show_text(message)
+        if preview is None and self.monitor.auto:
+            self.monitor.disable_auto("Автосортировка остановлена. Проверьте предпросмотр.")
+        if preview is not None:
+            self.selection = (preview.paths, preview.mode)
+            self.recalculate.set_visible(True)
+            self.intro.set_visible(False)
+            self.preview_page.set_valign(Gtk.Align.FILL)
+            self.plan_view.show_plan(preview)
+            reason = preview.blocked()
+            if any(e.status in (Status.ERROR, Status.CONFLICT, Status.SKIPPED) for e in preview.entries):
+                reason = "Весь план заблокирован. Проверьте причины."
+            self.notice.set_text(reason)
+            self.notice.set_visible(bool(reason))
+            self.apply_button.set_visible(True)
+            self.apply_button.set_label(f"Переместить по плану ({len(preview.moves)})…")
+            if not reason:
+                self.preview = preview
         self.set_busy(False)
 
     def confirm(self, button, reverse):

@@ -1,6 +1,7 @@
 """Rule list and modal form. Each confirmed change saves one document."""
 
 from datetime import date
+from pathlib import Path
 from uuid import uuid4
 
 from gi.repository import Adw, Gtk, Pango
@@ -9,6 +10,7 @@ from ..core.config import check_destination, save_rules
 from ..core.profiles import MAIN
 from ..core.rules import Rule, parse_rules
 from .templates import TemplateDialog
+from .preview import detail, display
 
 
 FIELDS = {
@@ -21,6 +23,20 @@ FIELDS = {
     "modified_from": "Изменён с (ГГГГ-ММ-ДД)",
     "modified_to": "Изменён по (ГГГГ-ММ-ДД)",
 }
+
+
+def rule_summary(rule):
+    parts = ["Все объекты"] if rule.match_all else []
+    if rule.extensions:
+        parts.append(", ".join("." + display(ext) for ext in rule.extensions))
+    if rule.name_glob:
+        parts.append(display(rule.name_glob))
+    for key, prefix, unit in (("min_bytes", "от", " Б"), ("max_bytes", "до", " Б"),
+                              ("modified_from", "с", ""), ("modified_to", "по", "")):
+        value = getattr(rule, key)
+        if value is not None:
+            parts.append(f"{prefix} {value}{unit}")
+    return " · ".join(parts) + " → " + display(Path(rule.destination).name or rule.destination)
 
 
 class Form(Adw.Dialog):
@@ -224,15 +240,17 @@ class Editor(Gtk.Box):
                 raise RuntimeError("Дождитесь завершения операции.")
             profiles = self.profiles.change(action, value, document=self.document, rules=rules)
         except (OSError, ValueError, RuntimeError) as exc:
+            if action == "select" and not self.window.busy:
+                self.window.invalidate("Не удалось сменить профиль. Проверьте настройки.")
+                self.window.monitor.stop()
             (self.error if error is None else error).set_text(str(exc))
             self.refresh_profiles(rebuild=False)
             return False
         self.profiles = profiles
         self.path, self.document = profiles.path, profiles.document
         self.window.rules = parse_rules(self.document)
-        self.window.invalidate()
+        self.window.invalidate("Профиль изменён. Выберите объекты заново.")
         self.window.monitor.stop(message="Профиль изменён. Выберите папки заново.")
-        self.window.output.set_text("Профиль изменён. Выберите объекты заново.")
         self.error.set_text(profiles.warning)
         self.refresh_profiles(rebuild=action != "select")
         self.refresh()
@@ -248,8 +266,15 @@ class Editor(Gtk.Box):
         group.set_header_suffix(add)
         for i, rule in enumerate(self.window.rules):
             title = f"{i + 1}. {rule.name}" + ("" if rule.enabled else " · отключено")
-            row = Adw.ActionRow(use_markup=False, title=title, subtitle=str(rule.destination),
+            row = Adw.ExpanderRow(use_markup=False, title=title, subtitle=rule_summary(rule),
                                 tooltip_text=f"{rule.id} → {rule.destination}")
+            for label, value in (("Папка назначения", rule.destination), ("ID правила", rule.id)):
+                field = detail(label, value)
+                field.set_margin_start(12)
+                field.set_margin_end(12)
+                field.set_margin_top(8)
+                field.set_margin_bottom(8)
+                row.add_row(field)
             group.add(row)
             for icon, label, handler, extra in (
                 ("go-up-symbolic", "Выше", self.move, (-1,)),
@@ -264,8 +289,6 @@ class Editor(Gtk.Box):
                     button.set_sensitive(0 <= i + extra[0] < len(self.window.rules))
                 button.connect("clicked", handler, i, *extra)
                 row.add_suffix(button)
-                if icon == "document-edit-symbolic":
-                    row.set_activatable_widget(button)
         self.scroll.set_child(page)
 
     def edit(self, button, index):
@@ -274,12 +297,19 @@ class Editor(Gtk.Box):
     def commit(self, rules):
         if self.window.busy:
             raise RuntimeError("Дождитесь завершения операции.")
-        self.document = save_rules(self.path, rules, self.document)
+        try:
+            self.document = save_rules(self.path, rules, self.document)
+        except (OSError, ValueError, RuntimeError):
+            self.window.invalidate("Не удалось сохранить правила. Проверьте настройки.")
+            self.window.monitor.stop()
+            raise
         self.window.rules = tuple(rules)
-        self.window.invalidate()
+        if self.window.selection:
+            self.window.invalidate("Правила изменены. Пересчитайте план для этой подборки.", retain=True)
+        else:
+            self.window.invalidate()
         if self.window.monitor.queue:
             self.window.monitor.stop(message="Правила изменились. Выберите папки заново.")
-        self.window.output.set_text("Правила изменены. Выберите объекты заново.")
         self.error.set_text("")
         self.refresh()
 

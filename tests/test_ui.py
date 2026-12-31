@@ -71,6 +71,7 @@ class WindowTests(unittest.TestCase):
                 self.assertFalse(window.editor.delete_profile.get_sensitive())
                 window.editor.selector.set_selected(1)
                 self.assertIsNone(window.preview)
+                self.assertIsNone(window.selection)
                 self.assertFalse(window.apply_button.get_sensitive())
                 self.assertIsNone(window.monitor.queue)
                 self.assertFalse(window.monitor.auto)
@@ -129,12 +130,104 @@ class WindowTests(unittest.TestCase):
                 self.assertIsNone(window.monitor.queue)
                 self.assertFalse(window.monitor.watches)
                 self.assertIsNone(window.preview)
+                self.assertIsNone(window.selection)
                 self.assertNotEqual(load_profiles().active, MAIN)
                 self.assertEqual(window.rules[0].destination, str(docs))
                 self.assertEqual(profiles.path.read_bytes(), original)
                 self.assertFalse(list(docs.iterdir()))
             finally:
                 window.destroy()
+
+    def test_filtered_preview_and_fresh_folder_rebuild(self):
+        if not Gdk.Display.get_default():
+            self.skipTest("no display")
+        from dataclasses import replace
+        from filesort.core.config import encode_rules
+        from filesort.core.planner import FolderMode, Status
+        from filesort.ui.preview import explanation
+        from filesort.ui.editor import rule_summary
+
+        app = Adw.Application(application_id="io.github.ostr1y.preview",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register()
+        root = Path(self.enterContext(TemporaryDirectory()))
+        inbox, dest, other = (root / name for name in ("Входящие", "Книги", "Архив"))
+        for folder in (inbox, dest, other):
+            folder.mkdir()
+        for name in ("a.pdf", "b.pdf", "c.jpg"):
+            (inbox / name).touch()
+        occupied = dest / "b.pdf"
+        occupied.write_text("занято")
+        rules = (Rule("r1", "Документы", str(dest), extensions=("pdf",)),
+                 Rule("r2", "Копии", str(other), extensions=("pdf",)))
+        self.assertEqual(rule_summary(rules[0]), ".pdf → Книги")
+        path = root / "rules.json"
+        path.write_bytes(encode_rules(rules))
+        win = Window(app, rules, path, path.read_bytes(), shell)
+        self.addCleanup(win.destroy)
+        win.present()
+        self.assertTrue(win.submit([Gio.File.new_for_path(str(inbox))]))
+        self.wait_for(win.get_visible_dialog)
+        dialog = win.get_visible_dialog()
+        dialog.set_close_response("contents")
+        dialog.force_close()
+        self.wait_for(lambda: not win.busy and not win.get_visible_dialog())
+        view = win.plan_view
+        self.assertEqual([e.status for e in view.entries], [Status.PLANNED, Status.CONFLICT, Status.UNMATCHED])
+        self.assertIn("останется на месте", explanation(view.entries[1]))
+        for status in view.statuses[1:]:
+            view.filter.set_selected(view.statuses.index(status))
+            expected = [e for e in view.entries if e.status == status]
+            model = view.listing.get_model()
+            self.assertEqual([view.entries[int(i.get_string())] for i in model], expected)
+            self.assertIn("Конфликт · 1", view.summary.get_text())
+            self.assertIn("заблокирован", win.notice.get_text())
+            self.assertFalse(win.apply_button.get_sensitive())
+            self.assertIsNone(win.preview)
+        view.filter.set_selected(view.statuses.index(Status.CONFLICT))
+        view.listing.emit("activate", 0)
+        dialog = win.get_visible_dialog()
+        fields = [box.get_last_child() for box in dialog.get_extra_child()]
+        self.assertTrue(all(field.get_selectable() for field in fields))
+        self.assertEqual([field.get_text() for field in fields],
+                         [str(inbox / "b.pdf"), str(occupied), "Документы", "r1"])
+        dialog.force_close()
+        self.wait_for(lambda: not win.get_visible_dialog())
+
+        def rebuild():
+            win.recalculate.emit("clicked")
+            self.wait_for(lambda: not win.busy)
+
+        win.editor.move(None, 1, -1)
+        self.assertEqual(win.selection, ((str(inbox),), FolderMode.CONTENTS))
+        self.assertFalse(view.get_visible())
+        self.assertTrue(win.recalculate.get_visible())
+        rebuild()
+        self.assertEqual({e.rule_id for e in win.preview.moves}, {"r2"})
+        self.assertEqual(len(win.preview.moves), 2)
+        win.editor.commit([replace(win.rules[0], name="Архив PDF"), win.rules[1]])
+        self.assertFalse(win.apply_button.get_sensitive())
+        self.assertIsNone(win.preview)
+        win.apply_button.emit("clicked")
+        self.assertIsNone(win.get_visible_dialog())
+        (inbox / "d.pdf").touch()
+        rebuild()
+        self.assertEqual(len(win.preview.moves), 3)
+        self.assertEqual(view.names["r2"], "Архив PDF")
+        win.editor.move(None, 0, 1)
+        self.assertIsNone(win.preview)
+        self.assertFalse(win.apply_button.get_sensitive())
+        rebuild()
+        self.assertIsNone(win.preview)
+        self.assertIn("Конфликт · 1", view.summary.get_text())
+        path.write_bytes(b"{}")
+        rebuild()
+        self.assertIsNone(win.preview)
+        self.assertFalse(win.apply_button.get_sensitive())
+        self.assertIn("изменены извне", win.notice.get_text())
+        self.assertEqual(occupied.read_text(), "занято")
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertEqual(len(list(inbox.iterdir())), 4)
 
     def test_editor(self):
         if not Gdk.Display.get_default():
@@ -179,7 +272,7 @@ class WindowTests(unittest.TestCase):
             source.touch()
             self.assertTrue(window.submit([Gio.File.new_for_path(str(source))]))
             self.wait_for(lambda: not window.busy)
-            self.assertIn("Нет подходящего правила", window.output.props.text)
+            self.assertIn("Без правила", window.plan_view.summary.get_text())
             saved = window.rules
             path.write_bytes(b"{}")
             editor.try_commit([])
@@ -242,7 +335,7 @@ class WindowTests(unittest.TestCase):
             deliver(source, window)
             self.wait_for(lambda: not window.busy)
             self.assertEqual(window.stack.get_visible_child_name(), "preview")
-            self.assertIn("a b.txt", window.output.props.text)
+            self.assertEqual(window.plan_view.entries[0].source, str(source))
             for mode, expected in (("cancel", "отменён"), ("contents", "a b.txt"),
                                    ("whole", "Без изменений")):
                 window.zone_button.set_active(True)
@@ -256,7 +349,12 @@ class WindowTests(unittest.TestCase):
                 dialog.force_close()
                 self.wait_for(lambda: window.get_visible_dialog() is None)
                 self.wait_for(lambda: not window.busy)
-                self.assertIn(expected, window.output.props.text)
+                if mode == "contents":
+                    self.assertEqual(window.plan_view.entries[0].source, str(source))
+                elif mode == "cancel":
+                    self.assertIn(expected, window.notice.get_text())
+                else:
+                    self.assertIn(expected, window.plan_view.summary.get_text())
                 self.assertEqual(window.stack.get_visible_child_name(), "preview")
                 self.assertEqual(source.read_text(), "original")
                 self.assertFalse((Path(directory) / source.name).exists())
@@ -394,12 +492,21 @@ class WindowTests(unittest.TestCase):
         dialog.set_close_response("enable")
         dialog.force_close()
         self.wait_for(lambda: panel.auto and win.get_visible_dialog() is None)
-        win.set_busy(True)
+        # A blocked manual plan also pauses automatic execution.
+        occupied = dest / first.name
+        occupied.touch()
+        self.assertTrue(win.submit([Gio.File.new_for_path(str(first))]))
+        self.wait_for(lambda: not win.busy)
+        self.assertIsNone(win.preview)
+        self.assertIsNotNone(win.selection)
+        win.stack.set_visible_child_name("monitor")
         second = src / "second"
         second.write_text("move")
         self.wait_for(lambda: second in panel.queue.ready, timeout=6)
         self.assertTrue(second.exists())
-        win.set_busy(False)
+        self.wait_for(panel.resume.get_visible)
+        panel.resume.emit("clicked")
+        self.assertIsNone(win.selection)
         self.wait_for(lambda: (dest / "second").exists() and not win.busy)
         self.assertTrue(first.exists())
         self.assertEqual(win.stack.get_visible_child_name(), "monitor")
