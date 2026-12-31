@@ -1,7 +1,9 @@
 import os
+import sqlite3
 import subprocess
 import sys
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -74,6 +76,28 @@ with open_journal() as journal:
                 self.assertEqual(journal.history(), [record])
             self.assertEqual(self.source.exists(), source_exists)
             self.assertEqual(self.target.exists(), target_exists)
+
+    def test_busy_commit_rolls_back_intent_and_completion(self):
+        path = self.home / "filesort/journal.sqlite3"
+        with open_journal(self.home) as journal, closing(sqlite3.connect(path)) as reader:
+            move_id = journal.intent("saved", self.entry)
+            journal._db.execute("PRAGMA busy_timeout=0")
+            # A shared lock permits writes but prevents the exclusive commit.
+            reader.execute("BEGIN")
+            reader.execute("SELECT * FROM moves").fetchall()
+            with self.assertRaises(sqlite3.OperationalError) as insert:
+                journal.intent("unsaved", self.entry)
+            self.assertEqual(insert.exception.sqlite_errorcode, sqlite3.SQLITE_BUSY)
+            with self.assertRaises(sqlite3.OperationalError) as update:
+                journal.complete(move_id, self.fp)
+            self.assertEqual(update.exception.sqlite_errorcode, sqlite3.SQLITE_BUSY)
+            reader.rollback()
+            self.assertFalse(journal._db.in_transaction)
+
+        with open_journal(self.home) as journal:
+            record, = journal.history()
+            self.assertEqual((record.id, record.batch, record.state, record.result),
+                             (move_id, "saved", "intent", None))
 
     def test_invalid_intents(self):
         with open_journal(self.home) as journal:
