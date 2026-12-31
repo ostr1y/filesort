@@ -39,31 +39,48 @@ def ensure_directory(path: Path):
             os.fsync(fd)
 
 
-def default_rules_path():
-    """Create empty first-run rules atomically, preserving existing entries."""
+EMPTY_RULES = b'{"version": 1, "rules": []}\n'
+
+
+def rules_path():
     configured = Path(os.environ.get("XDG_CONFIG_HOME") or ".")
     base = configured if configured.is_absolute() else Path.home() / ".config"
-    path = base / "filesort/rules.json"
+    return base / "filesort/rules.json"
+
+
+def write_at(fd, name, data, *, create=False):
+    """Publish a complete private file. Caller locks and checks replacements."""
+    temp = ".filesort-" + token_hex(16)
+    with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
+                           dir_fd=fd), "wb") as stream:
+        try:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            if create:
+                os.link(temp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            else:
+                os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
+        finally:
+            try:
+                os.unlink(temp, dir_fd=fd)
+            except FileNotFoundError:
+                pass
+    os.fsync(fd)
+
+
+def default_rules_path():
+    """Create empty first-run rules atomically, preserving existing entries."""
+    path = rules_path()
     ensure_directory(path.parent)
     with directory(path.parent) as fd:
         try:
             os.stat(path.name, dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
-            name = ".filesort-" + token_hex(16)
-            tmp = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
             try:
-                with os.fdopen(tmp, "wb") as stream:
-                    stream.write(b'{"version": 1, "rules": []}\n')
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                try:
-                    os.link(name, path.name, src_dir_fd=fd, dst_dir_fd=fd,
-                            follow_symlinks=False)
-                except FileExistsError:
-                    pass
-            finally:
-                os.unlink(name, dir_fd=fd)
-            os.fsync(fd)
+                write_at(fd, path.name, EMPTY_RULES, create=True)
+            except FileExistsError:
+                pass
     return path
 
 
@@ -103,17 +120,7 @@ def save_rules(path, rules, original):
     path = Path(path).expanduser().absolute()
     with directory(path.parent) as fd:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        name = ".filesort-" + token_hex(16)
-        tmp = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
-        try:
-            with os.fdopen(tmp, "wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(stream.fileno())
-            if read_at(fd, path.name) != original:
-                raise ValueError("Конфигурация изменена извне. Откройте её заново.")
-            os.replace(name, path.name, src_dir_fd=fd, dst_dir_fd=fd)
-        except BaseException:
-            os.unlink(name, dir_fd=fd)
-            raise
+        if read_at(fd, path.name) != original:
+            raise ValueError("Конфигурация изменена извне. Откройте её заново.")
+        write_at(fd, path.name, data)
     return data

@@ -58,7 +58,7 @@ def text_page():
 
 
 class Window(Adw.ApplicationWindow):
-    def __init__(self, app, rules, path, document, shell=None):
+    def __init__(self, app, rules, path, document, shell=None, profiles=None):
         super().__init__(application=app, title="filesort", default_width=720, default_height=520)
         self.rules = rules
         self.busy = False
@@ -91,7 +91,7 @@ class Window(Adw.ApplicationWindow):
         preview.append(self.apply_button)
         self.preview = None
         self.stack.add_titled(preview, "preview", "Предпросмотр")
-        self.editor = Editor(self, path, document)
+        self.editor = Editor(self, path, document, profiles)
         self.stack.add_titled(self.editor, "rules", "Правила")
         self.history = History(self.refresh, lambda button: self.confirm(button, True))
         self.stack.add_titled(self.history, "history", "Журнал")
@@ -319,12 +319,12 @@ class Window(Adw.ApplicationWindow):
         self.set_busy(False)
 
 
-def run(rules, path, document, shell=None):
+def run(rules, path, document, shell=None, profiles=None):
     if not hasattr(Gtk, "FileDialog") or not hasattr(Adw, "AlertDialog"):
         raise RuntimeError("GUI requires GTK 4.10+ and libadwaita 1.5+")
     if Gdk.Display.get_default() is None:
         raise RuntimeError("GTK display unavailable")
     app = Adw.Application(application_id="io.github.ostr1y.filesort",
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
-    app.connect("activate", lambda application: Window(application, rules, path, document, shell).present())
+    app.connect("activate", lambda application: Window(application, rules, path, document, shell, profiles).present())
     return app.run(["filesort"])

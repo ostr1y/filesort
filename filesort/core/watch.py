@@ -4,7 +4,7 @@ import os
 import stat
 from pathlib import Path
 
-from .config import directory
+from .config import directory, rules_path
 from .planner import Fingerprint
 
 TEMP_SUFFIXES = (".tmp", ".temp", ".part", ".partial", ".crdownload", ".download",
@@ -19,7 +19,7 @@ def identity(path):
 
 def validate_roots(paths, rules, config):
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "filesort"
-    excluded = [state, Path(config).expanduser().absolute()]
+    excluded = [state, rules_path().parent, Path(config).expanduser().absolute()]
     excluded.extend(Path(rule.destination).expanduser() for rule in rules if rule.enabled)
     destinations = set()
     for rule in rules:

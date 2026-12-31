@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .config import directory, read_config
+from .config import directory, read_config, rules_path
 from .executor import _execute
 from .journal import open_journal
 from .planner import FolderMode, PlanEntry, Status, build_plan
@@ -57,8 +57,12 @@ def locked_journal():
 
 def protect_config(path, entries):
     config = Path(path).expanduser().absolute()
-    if any(config.is_relative_to(p) for row in entries for p in (row.source, row.target)):
-        raise ValueError("Нельзя перемещать открытый файл правил.")
+    root = rules_path().parent
+    for row in entries:
+        for raw in (row.source, row.target):
+            path = Path(raw)
+            if config.is_relative_to(path) or root.is_relative_to(path) or path.is_relative_to(root):
+                raise ValueError("Нельзя перемещать конфигурацию приложения.")
 
 
 def apply_confirmed(preview, path, document, batch, *, monitored=False):

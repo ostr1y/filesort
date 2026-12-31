@@ -9,7 +9,8 @@ from dataclasses import asdict
 
 from . import __version__
 from .core.planner import FolderMode, Status, build_plan
-from .core.config import default_rules_path, read_config
+from .core.config import read_config
+from .core.profiles import load_profiles
 from .core.rules import parse_rules
 
 
@@ -26,9 +27,9 @@ def main(argv: list[str] | None = None) -> int:
     preview.add_argument("sources", nargs="+", help="Local files or folders")
     args = parser.parse_args(argv)
     try:
-        if args.rules is None:
-            args.rules = default_rules_path()
-        document = read_config(args.rules)
+        profiles = load_profiles() if args.rules is None else None
+        path = profiles.path if profiles else args.rules
+        document = profiles.document if profiles else read_config(path)
         rules = parse_rules(document)
         if args.command == "gui":
             try:
@@ -37,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
                 from .ui.window import run
             except ImportError as exc:
                 raise RuntimeError(f"GUI requires PyGObject, GTK 4.10+ and libadwaita 1.5+: {exc}") from exc
-            return run(rules, args.rules, document, shell)
+            return run(rules, path, document, shell, profiles)
         plan = build_plan(args.sources, rules, args.folders)
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"filesort: {exc}", file=sys.stderr)

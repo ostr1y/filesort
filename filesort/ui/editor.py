@@ -6,7 +6,8 @@ from uuid import uuid4
 from gi.repository import Adw, Gtk
 
 from ..core.config import check_destination, save_rules
-from ..core.rules import Rule
+from ..core.profiles import MAIN
+from ..core.rules import Rule, parse_rules
 
 
 FIELDS = {
@@ -97,15 +98,99 @@ class Form(Adw.Dialog):
 
 
 class Editor(Gtk.Box):
-    def __init__(self, window, path, document):
+    def __init__(self, window, path, document, profiles=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.window = window
         self.path = path
         self.document = document
+        self.profiles = profiles
+        if profiles:
+            bar = Gtk.Box(spacing=6, margin_top=8, margin_start=12, margin_end=12)
+            label = Gtk.Label(label="_Профиль", use_underline=True)
+            self.selector = Gtk.DropDown(hexpand=True)
+            label.set_mnemonic_widget(self.selector)
+            bar.append(label)
+            bar.append(self.selector)
+            for action, title in (("create", "Новый…"), ("rename", "Переименовать…"),
+                                  ("delete", "Удалить…")):
+                button = Gtk.Button(label=title)
+                button.connect("clicked", self.profile_dialog, action)
+                setattr(self, action + "_profile", button)
+                bar.append(button)
+            self.select_signal = self.selector.connect("notify::selected", self.select_profile)
+            self.refresh_profiles()
+            self.append(bar)
         self.error = Gtk.Label(wrap=True, css_classes=["error"])
         self.append(self.error)
         self.scroll = Gtk.ScrolledWindow(vexpand=True)
         self.append(self.scroll)
+        self.refresh()
+
+    def refresh_profiles(self, rebuild=True):
+        ids = [key for key, _ in self.profiles.names]
+        self.selector.handler_block(self.select_signal)
+        try:
+            if rebuild:
+                self.selector.set_model(Gtk.StringList.new([name for _, name in self.profiles.names]))
+            self.selector.set_selected(ids.index(self.profiles.active))
+        finally:
+            self.selector.handler_unblock(self.select_signal)
+        custom = self.profiles.active != MAIN
+        self.rename_profile.set_sensitive(custom)
+        self.delete_profile.set_sensitive(custom)
+
+    def select_profile(self, selector, _):
+        index = selector.get_selected()
+        if index < len(self.profiles.names):
+            key = self.profiles.names[index][0]
+            if key != self.profiles.active:
+                self.change_profile("select", key)
+
+    def profile_dialog(self, button, action):
+        if self.window.busy or self.window.get_visible_dialog() is not None:
+            return
+        titles = {"create": "Новый профиль", "rename": "Переименовать профиль",
+                  "delete": "Удалить профиль?"}
+        name = dict(self.profiles.names)[self.profiles.active]
+        dialog = Adw.AlertDialog(heading=titles[action])
+        field = None
+        if action == "delete":
+            dialog.set_body(f"Правила профиля «{name}» будут удалены. Откроется основной профиль.")
+        else:
+            field = Gtk.Entry(placeholder_text="Название профиля", max_length=80)
+            if action == "rename":
+                field.set_text(name)
+            dialog.set_extra_child(field)
+        dialog.add_response("cancel", "Отмена")
+        dialog.add_response("confirm", "Удалить" if action == "delete" else "Сохранить")
+        if action == "delete":
+            dialog.set_response_appearance("confirm", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self.profile_response, action, field)
+        dialog.present(self.window)
+
+    def profile_response(self, dialog, response, action, field):
+        if response == "confirm":
+            self.change_profile(action, field.get_text() if field else "")
+
+    def change_profile(self, action, value=""):
+        try:
+            if self.window.busy:
+                raise RuntimeError("Дождитесь завершения операции.")
+            profiles = self.profiles.change(action, value, document=self.document)
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.error.set_text(str(exc))
+            self.refresh_profiles(rebuild=False)
+            return
+        self.profiles = profiles
+        self.path, self.document = profiles.path, profiles.document
+        self.window.rules = parse_rules(self.document)
+        self.window.invalidate()
+        self.window.monitor.stop(message="Профиль изменён. Выберите папки заново.")
+        self.window.output.set_text("Профиль изменён. Выберите объекты заново.")
+        self.error.set_text(profiles.warning)
+        self.refresh_profiles(rebuild=action != "select")
         self.refresh()
 
     def refresh(self):

@@ -32,6 +32,61 @@ if gi:
 
 @unittest.skipUnless(available, "GTK 4.10+ and libadwaita 1.5+ required")
 class WindowTests(unittest.TestCase):
+    def test_profile_switch_stops_monitor_and_invalidates_preview(self):
+        if not Gdk.Display.get_default():
+            self.skipTest("no display")
+        import json
+        from unittest.mock import patch
+        from filesort.core.operations import Preview
+        from filesort.core.planner import build_plan
+        from filesort.core.profiles import MAIN, load_profiles
+        from filesort.core.rules import parse_rules
+
+        app = Adw.Application(application_id="io.github.ostr1y." + self._testMethodName,
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register()
+        with TemporaryDirectory() as directory, patch.dict(os.environ, XDG_CONFIG_HOME=directory):
+            root = Path(directory)
+            inbox, dest = root / "inbox", root / "dest"
+            inbox.mkdir()
+            dest.mkdir()
+            source = inbox / "sample"
+            source.write_text("original")
+            primary = load_profiles()
+            document = json.dumps({"version": 1, "rules": [
+                {"id": "all", "name": "All", "destination": str(dest), "match_all": True},
+            ]}).encode()
+            primary.path.write_bytes(document)
+            profiles = load_profiles().change("create", "Работа").change("select", MAIN)
+            rules = parse_rules(document)
+            window = Window(app, rules, profiles.path, document, shell, profiles)
+            try:
+                window.present()
+                window.monitor.start([str(inbox)])
+                window.monitor.enable(None, "enable", window.monitor.queue)
+                self.assertTrue(window.monitor.auto)
+                entries = build_plan([source], rules)
+                window.finish("Preview", Preview((str(source),), None, rules, entries))
+                self.assertTrue(window.apply_button.get_sensitive())
+                self.assertFalse(window.editor.delete_profile.get_sensitive())
+                window.editor.selector.set_selected(1)
+                self.assertIsNone(window.preview)
+                self.assertFalse(window.apply_button.get_sensitive())
+                self.assertIsNone(window.monitor.queue)
+                self.assertFalse(window.monitor.auto)
+                self.assertFalse(window.monitor.watches)
+                self.assertEqual(window.rules, ())
+                self.assertEqual(load_profiles().active, window.editor.profiles.active)
+                self.assertEqual(source.read_text(), "original")
+                self.assertEqual(list(dest.iterdir()), [])
+                self.assertEqual(primary.path.read_bytes(), document)
+                window.editor.delete_profile.emit("clicked")
+                self.assertIsNotNone(window.get_visible_dialog())
+                window.get_visible_dialog().force_close()
+                self.assertEqual(len(load_profiles().names), 2)
+            finally:
+                window.destroy()
+
     def test_editor(self):
         if not Gdk.Display.get_default():
             self.skipTest("no display")
