@@ -94,27 +94,38 @@ class WindowTests(unittest.TestCase):
             window.present()
             window.stack.set_visible_child_name("rules")
             self.assertEqual(window.drop_target.get_widget(), window)
-            from unittest.mock import Mock
-            from filesort.ui.dnd import _read_files
+            from unittest.mock import Mock, patch
+            from filesort.ui import dnd
+            with patch.object(dnd, "file_drop_target", wraps=dnd.file_drop_target) as factory:
+                window.zone_button.set_active(True)
+            zone = window.zone
+            self.assertTrue(zone.get_visible())
+            self.assertEqual(zone.get_transient_for(), window)
+            self.assertEqual(zone.drop_target.get_widget(), zone)
+            zone.close()
+            self.assertFalse(window.zone_button.get_active())
+            window.zone_button.set_active(True)
+            self.assertIs(window.zone, zone)
 
-            def deliver(path):
+            def deliver(path, receiver):
                 drop = Mock()
                 drop.get_formats.return_value = Gdk.ContentFormats.new(["text/uri-list"])
                 drop.get_actions.return_value = Gdk.DragAction.COPY
                 stream = Gio.MemoryInputStream.new_from_data((path.as_uri() + "\r\n").encode())
                 drop.read_finish.return_value = (stream, "text/uri-list")
-                _read_files(window.drop_target, drop, 0, 0, window.submit, window.show_text)
+                handlers = factory.call_args.args if receiver is zone else (window.submit, window.show_text)
+                dnd._read_files(receiver.drop_target, drop, 0, 0, *handlers)
                 drop.read_async.call_args.args[-1](drop, None)
                 self.wait_for(lambda: drop.finish.called)
                 drop.finish.assert_called_once_with(Gdk.DragAction.COPY)
 
-            deliver(source)
+            deliver(source, window)
             self.wait_for(lambda: not window.busy)
             self.assertEqual(window.stack.get_visible_child_name(), "preview")
             self.assertIn("a b.txt", window.output.props.text)
             for mode, expected in (("cancel", "отменён"), ("contents", "a b.txt"),
                                    ("whole", "Без изменений")):
-                deliver(folder)
+                deliver(folder, zone)
                 self.assertFalse(window.submit([]))
                 self.wait_for(window.get_visible_dialog)
                 dialog = window.get_visible_dialog()

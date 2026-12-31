@@ -11,6 +11,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 from ..core.planner import FolderMode, Status, build_plan
 from .dnd import file_drop_target
 from .editor import Editor
+from .zone import create_zone
 
 
 LABELS = {
@@ -53,7 +54,7 @@ def text_page():
 
 
 class Window(Adw.ApplicationWindow):
-    def __init__(self, app, rules, path, document):
+    def __init__(self, app, rules, path, document, shell=None):
         super().__init__(application=app, title="filesort", default_width=720, default_height=520)
         self.rules = rules
         self.busy = False
@@ -62,6 +63,11 @@ class Window(Adw.ApplicationWindow):
         self.stack = Gtk.Stack()
         header = Adw.HeaderBar()
         header.set_title_widget(Gtk.StackSwitcher(stack=self.stack))
+        self.zone = None
+        self.zone_button = Gtk.ToggleButton(icon_name="folder-download-symbolic",
+                                            tooltip_text="Показать или скрыть зону сброса")
+        self.zone_button.connect("toggled", self.toggle_zone, shell)
+        header.pack_start(self.zone_button)
         box.append(header)
         box.append(Gtk.Label(label="Перетащите сюда файлы или папки. Предпросмотр ничего не изменит.",
                              wrap=True, justify=Gtk.Justification.CENTER))
@@ -78,6 +84,20 @@ class Window(Adw.ApplicationWindow):
         self.stack.add_titled(self.editor, "rules", "Правила")
         self.drop_target = file_drop_target(self.submit, self.show_text)
         self.add_controller(self.drop_target)
+
+    def toggle_zone(self, button, shell):
+        if button.get_active():
+            if self.zone is None:
+                self.zone = create_zone(self, shell)
+                self.zone.connect("close-request", self.hide_zone)
+                self.connect("unrealize", lambda owner: self.zone.destroy())
+            self.zone.set_visible(True)
+        elif self.zone is not None:
+            self.zone.set_visible(False)
+
+    def hide_zone(self, window):
+        self.zone_button.set_active(False)
+        return True
 
     def show_text(self, message):
         self.stack.set_visible_child_name("preview")
@@ -150,12 +170,12 @@ class Window(Adw.ApplicationWindow):
         self.show_text(message)
 
 
-def run(rules, path, document):
+def run(rules, path, document, shell=None):
     if not hasattr(Gtk, "FileDialog") or not hasattr(Adw, "AlertDialog"):
         raise RuntimeError("GUI requires GTK 4.10+ and libadwaita 1.5+")
     if Gdk.Display.get_default() is None:
         raise RuntimeError("GTK display unavailable")
     app = Adw.Application(application_id="io.github.ostr1y.filesort",
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
-    app.connect("activate", lambda application: Window(application, rules, path, document).present())
+    app.connect("activate", lambda application: Window(application, rules, path, document, shell).present())
     return app.run(["filesort"])

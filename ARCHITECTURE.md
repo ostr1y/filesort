@@ -51,7 +51,7 @@ GIO monitor → debounce/stability → same planner
 - GTK4/libadwaita: оригинальный минималистичный интерфейс, системная тема, адаптивность. Gtk.DropTargetAsync(text/uri-list или Gdk.FileList, COPY), локальные GFile.get_path; COPY на транспортном уровне не означает копирование в приложении (источник не должен удалять файл при DnD).
 - Главное окно: правила, наблюдаемые папки, история; зона сброса в отдельном компактном GTK window без лишних надписей.
 - Опциональный GTK4 Layer Shell: загрузить библиотеку до GI/GTK, проверить is_supported после init. TOP, привязка к нижнему правому углу по умолчанию, отступ, keyboard NONE, exclusive zone 0, собственный namespace. Не требовать глобальных координат, не менять Hyprland-конфиг автоматически.
-- Резервный вариант: обычное окно сброса + главное окно/диалог выбора файлов. Не обещать always-on-top вне compositor protocol. Пакет Ubuntu `gir1.2-gtk4layershell-1.0` для реального слоя (пока не установлен).
+- Резервный вариант: обычное окно сброса + главное окно/диалог выбора файлов. Кнопка в заголовке управляет одной зоной на окно. Контроллер передаёт подборку в Window.submit, пока нет активного диалога или расчёта. Опция --no-layer-shell отключает загрузку библиотеки. Не обещать always-on-top вне compositor protocol. Пакет Ubuntu `gir1.2-gtk4layershell-1.0` для реального слоя (пока не установлен).
 - Проверить руками в Wayland-сессии: корректный drop из файлового менеджера, между workspace, папки, Unicode/пробелы, фокус, обычное окно без layer-shell.
 - Документация: https://docs.gtk.org/gtk4/class.DropTarget.html ; https://docs.gtk.org/gdk4/method.FileList.get_files.html ; https://github.com/wmww/gtk4-layer-shell/blob/main/examples/simple-example.py .
 

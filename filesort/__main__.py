@@ -19,6 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     subcommands = parser.add_subparsers(dest="command", required=True)
     gui = subcommands.add_parser("gui", help="Edit rules and preview files")
     gui.add_argument("--rules", required=True, help="Version 1 rules JSON")
+    gui.add_argument("--no-layer-shell", action="store_true", help="Use a normal drop window")
     preview = subcommands.add_parser("preview", help="Plan operations without changing any files")
     preview.add_argument("--rules", required=True, help="Version 1 rules JSON")
     preview.add_argument("--folders", choices=list(FolderMode), help="How to handle selected folders")
@@ -29,10 +30,12 @@ def main(argv: list[str] | None = None) -> int:
         rules = parse_rules(document)
         if args.command == "gui":
             try:
+                from .ui.zone import load_layer_shell
+                shell = None if args.no_layer_shell else load_layer_shell()
                 from .ui.window import run
             except ImportError as exc:
                 raise RuntimeError(f"GUI requires PyGObject, GTK 4.10+ and libadwaita 1.5+: {exc}") from exc
-            return run(rules, args.rules, document)
+            return run(rules, args.rules, document, shell)
         plan = build_plan(args.sources, rules, args.folders)
     except (ValueError, OSError, RuntimeError) as exc:
         print(f"filesort: {exc}", file=sys.stderr)
