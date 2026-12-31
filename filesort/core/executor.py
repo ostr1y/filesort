@@ -1,4 +1,4 @@
-"""Internal Linux move primitive. No application entry point until undo is ready."""
+"""Internal Linux move primitive for confirmed batches and undo."""
 
 import ctypes
 import errno

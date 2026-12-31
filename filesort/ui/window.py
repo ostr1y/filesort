@@ -1,6 +1,7 @@
-"""Native read-only preview. All widget updates happen on the main loop."""
+"""Native sorting window. All widget updates happen on the main loop."""
 
 from threading import Thread
+from uuid import uuid4
 
 import gi
 
@@ -9,6 +10,8 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from ..core.planner import FolderMode, Status, build_plan
+from ..core import operations
+from .history import History
 from .dnd import file_drop_target
 from .editor import Editor
 from .zone import create_zone
@@ -80,9 +83,18 @@ class Window(Adw.ApplicationWindow):
         box.append(self.buttons)
         box.append(self.stack)
         page, self.output = text_page()
-        self.stack.add_titled(page, "preview", "Предпросмотр")
+        preview = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_bottom=8)
+        preview.append(page)
+        self.apply_button = Gtk.Button(label="Переместить…", sensitive=False, halign=Gtk.Align.CENTER)
+        self.apply_button.connect("clicked", self.confirm, False)
+        preview.append(self.apply_button)
+        self.preview = None
+        self.stack.add_titled(preview, "preview", "Предпросмотр")
         self.editor = Editor(self, path, document)
         self.stack.add_titled(self.editor, "rules", "Правила")
+        self.history = History(self.refresh, lambda button: self.confirm(button, True))
+        self.stack.add_titled(self.history, "history", "Журнал")
+        self.connect("close-request", lambda *_: self.busy and self.get_visible_dialog() is None)
         self.drop_target = file_drop_target(self.submit, self.show_text)
         self.add_controller(self.drop_target)
 
@@ -105,7 +117,12 @@ class Window(Adw.ApplicationWindow):
         self.zone_button.set_active(False)
         return True
 
+    def invalidate(self):
+        self.preview = None
+        self.apply_button.set_sensitive(False)
+
     def show_text(self, message):
+        self.invalidate()
         self.stack.set_visible_child_name("preview")
         self.output.set_text(message)
 
@@ -123,16 +140,14 @@ class Window(Adw.ApplicationWindow):
                 self.show_text(display(str(exc)))
 
     def submit(self, files):
-        if self.busy:
+        if self.busy or self.get_visible_dialog() is not None:
             return False
         try:
             paths = local_paths(files)
         except ValueError as exc:
             self.show_text(str(exc))
             return False
-        self.busy = True
-        self.buttons.set_sensitive(False)
-        self.editor.set_sensitive(False)
+        self.set_busy(True)
         self.start(paths)
         return True
 
@@ -146,12 +161,14 @@ class Window(Adw.ApplicationWindow):
             if any(item.status == Status.NEEDS_CHOICE for item in entries):
                 GLib.idle_add(self.ask_mode, paths)
                 return
+            preview = operations.Preview(paths, mode, self.rules, entries)
             count = sum(item.status == Status.PLANNED for item in entries)
             message = f"Всего записей · {len(entries)}    К перемещению · {count}\n\n"
             message += "\n\n".join(map(describe, entries))
         except Exception as exc:
+            preview = None
             message = f"Ошибка предпросмотра · {display(str(exc))}"
-        GLib.idle_add(self.finish, message)
+        GLib.idle_add(self.finish, message, preview)
 
     def ask_mode(self, paths):
         dialog = Adw.AlertDialog(heading="Как обработать папки?",
@@ -169,11 +186,101 @@ class Window(Adw.ApplicationWindow):
         else:
             self.start(paths, FolderMode(response))
 
-    def finish(self, message):
-        self.busy = False
-        self.buttons.set_sensitive(True)
-        self.editor.set_sensitive(True)
-        self.show_text(message)
+    def set_busy(self, busy):
+        self.busy = busy
+        for widget in (self.buttons, self.editor, self.history, self.zone_button):
+            widget.set_sensitive(not busy)
+        self.apply_button.set_sensitive(not busy and self.preview is not None and not self.history.pending)
+
+    def finish(self, message, preview=None):
+        reason = preview.blocked() if preview else ""
+        self.show_text(f"{reason}\n\n{message}" if reason else message)
+        if preview and not reason:
+            self.preview = preview
+        self.set_busy(False)
+
+    def confirm(self, button, reverse):
+        if self.busy or self.get_visible_dialog() or self.history.pending:
+            return
+        page = self.stack.get_visible_child_name()
+        if reverse:
+            rows = self.history.selected()
+            moves = operations.reversible(rows)
+            if page != "history" or not moves:
+                return
+            batch = rows[0].batch
+            heading = "Вернуть файлы?"
+            action = "Вернуть"
+            job = (operations.undo_confirmed, rows, self.editor.path)
+        else:
+            if page != "preview" or self.preview is None:
+                return
+            moves = self.preview.moves
+            batch = uuid4().hex
+            heading = "Переместить файлы?"
+            action = "Переместить"
+            job = (operations.apply_confirmed, self.preview, self.editor.path,
+                   self.editor.document, batch)
+        self.set_busy(True)
+        body = f"Файлов: {len(moves)}. Без перезаписи. Возможен частичный результат."
+        if reverse:
+            body += f"\nПодборка {display(batch[:12])}…"
+        dialog = Adw.AlertDialog(heading=heading, body=body)
+        dialog.add_response("cancel", "Отмена")
+        dialog.add_response("confirm", action)
+        dialog.set_default_response("cancel")
+        dialog.set_close_response("cancel")
+        dialog.connect("response", self.confirmed, job, batch)
+        dialog.present(self)
+
+    def confirmed(self, dialog, response, job, batch):
+        if response != "confirm" or (job[0] == operations.apply_confirmed and self.preview is not job[1]):
+            self.set_busy(False)
+            return
+        self.invalidate()
+        self.start_job(job, batch)
+
+    def refresh(self, button):
+        if not self.busy:
+            self.set_busy(True)
+            self.start_job(None, None)
+
+    def start_job(self, job, batch):
+        self.stack.set_visible_child_name("history")
+        self.history.notice.set_text("Выполнение…" if job else "Чтение журнала…")
+        Thread(target=self.work, args=(job, batch)).start()
+
+    def work(self, job, batch):
+        message = ""
+        if job:
+            try:
+                job[0](*job[1:])
+            except Exception as exc:
+                message = f"Остановлено · {display(str(exc))}. Проверьте журнал."
+        try:
+            records = operations.history()
+            if job and message:
+                current = [row for row in records if row.batch == batch]
+                if job[0] == operations.apply_confirmed:
+                    attempted = {row.source for row in current}
+                    missing = [e.source for e in job[1].moves if e.source not in attempted]
+                else:
+                    known = {row.id for row in job[1]}
+                    attempted = {row.undo_of for row in current if row.id not in known}
+                    missing = [e.target for e in operations.reversible(job[1]) if e.id not in attempted]
+                if missing:
+                    message += f"\nБез новой записи: {len(missing)}."
+                if not current and records:
+                    message += " Ниже предыдущие подборки."
+        except Exception as exc:
+            records = []
+            message += f"\nЖурнал недоступен · {display(str(exc))}"
+        GLib.idle_add(self.result, records, batch, message)
+
+    def result(self, records, batch, message):
+        self.history.update(records, batch, message)
+        self.stack.set_visible_child_name("history")
+        self.set_busy(False)
 
 
 def run(rules, path, document, shell=None):

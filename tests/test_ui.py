@@ -163,3 +163,88 @@ class WindowTests(unittest.TestCase):
             self.assertLess(time.monotonic(), end)
             GLib.MainContext.default().iteration(False)
             time.sleep(0.001)
+
+    def test_confirm_apply_and_undo(self):
+        if not Gdk.Display.get_default():
+            self.skipTest("no display")
+        import json
+        from unittest.mock import patch
+        from filesort.core.rules import parse_rules
+        app = Adw.Application(application_id="io.github.ostr1y.applytest",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register()
+        root = Path(self.enterContext(TemporaryDirectory()))
+        state = root / "state"
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=str(state)))
+        dest = root / "out"
+        dest.mkdir()
+        path = root / "rules.json"
+        document = json.dumps({"version": 1, "rules": [
+            {"id": "all", "name": "All", "destination": str(dest), "match_all": True}
+        ]}).encode()
+        path.write_bytes(document)
+        source = root / "файл 1"
+        source.write_text("data")
+        target = dest / source.name
+        win = Window(app, parse_rules(document), path, document, shell)
+        self.addCleanup(win.destroy)
+        win.present()
+        files = [Gio.File.new_for_path(str(source))]
+
+        def preview():
+            self.assertTrue(win.submit(files))
+            self.wait_for(lambda: not win.busy)
+            self.assertTrue(win.apply_button.get_sensitive())
+
+        def respond(button, choice):
+            button.emit("clicked")
+            self.wait_for(win.get_visible_dialog)
+            dialog = win.get_visible_dialog()
+            self.assertFalse(win.submit(files))
+            self.assertFalse(win.editor.get_sensitive())
+            button.emit("clicked")
+            self.assertIs(win.get_visible_dialog(), dialog)
+            self.assertEqual(dialog.get_default_response(), "cancel")
+            dialog.set_close_response(choice)
+            dialog.force_close()
+            self.wait_for(lambda: win.get_visible_dialog() is None and not win.busy)
+
+        preview()
+        respond(win.apply_button, "cancel")
+        self.assertFalse(state.exists())
+        self.assertTrue(source.exists())
+        target.write_text("occupied")
+        respond(win.apply_button, "confirm")
+        self.assertIn("План изменился", win.history.notice.get_text())
+        self.assertEqual(target.read_text(), "occupied")
+        self.assertTrue(source.exists())
+        target.rename(root / "saved")
+        preview()
+        respond(win.apply_button, "confirm")
+        self.assertFalse(win.apply_button.get_sensitive())
+        self.assertEqual(win.stack.get_visible_child_name(), "history")
+        self.assertEqual(target.read_text(), "data")
+        self.assertFalse(source.exists())
+        self.assertIn("Выполнено", win.history.output.props.text)
+        self.assertTrue(win.history.undo.get_sensitive())
+        source.write_text("new")
+        respond(win.history.undo, "confirm")
+        self.assertIn("Отказ", win.history.output.props.text)
+        self.assertEqual(source.read_text(), "new")
+        source.rename(root / "saved2")
+        respond(win.history.undo, "confirm")
+        self.assertEqual(source.read_text(), "data")
+        self.assertFalse(target.exists())
+        self.assertFalse(win.history.undo.get_sensitive())
+
+        preview()
+        win.editor.commit(win.rules)
+        self.assertFalse(win.apply_button.get_sensitive())
+        preview()
+        with patch("filesort.core.journal.Journal.complete", side_effect=OSError("disk")):
+            respond(win.apply_button, "confirm")
+        self.assertTrue(win.history.pending)
+        self.assertIn("Исход неизвестен", win.history.output.props.text)
+        self.assertFalse(win.history.undo.get_sensitive())
+        self.assertEqual(target.read_text(), "data")
+        self.assertFalse(source.exists())

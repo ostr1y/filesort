@@ -140,8 +140,11 @@ class Editor(Gtk.Box):
         Form(self, index).present(self.window)
 
     def commit(self, rules):
+        if self.window.busy:
+            raise RuntimeError("Дождитесь завершения операции.")
         self.document = save_rules(self.path, rules, self.document)
         self.window.rules = tuple(rules)
+        self.window.invalidate()
         self.window.output.set_text("Правила изменены. Выберите объекты заново.")
         self.error.set_text("")
         self.refresh()
