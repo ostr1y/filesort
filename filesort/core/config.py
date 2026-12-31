@@ -27,6 +27,46 @@ def directory(path):
         os.close(fd)
 
 
+def ensure_directory(path: Path):
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("Expected absolute directory path without ..")
+    for parent, name in zip(reversed(path.parents), path.parts[1:], strict=True):
+        with directory(parent) as fd:
+            try:
+                os.mkdir(name, 0o700, dir_fd=fd)
+            except FileExistsError:
+                continue
+            os.fsync(fd)
+
+
+def default_rules_path():
+    """Create empty first-run rules atomically, preserving existing entries."""
+    configured = Path(os.environ.get("XDG_CONFIG_HOME") or ".")
+    base = configured if configured.is_absolute() else Path.home() / ".config"
+    path = base / "filesort/rules.json"
+    ensure_directory(path.parent)
+    with directory(path.parent) as fd:
+        try:
+            os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            name = ".filesort-" + token_hex(16)
+            tmp = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+            try:
+                with os.fdopen(tmp, "wb") as stream:
+                    stream.write(b'{"version": 1, "rules": []}\n')
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                try:
+                    os.link(name, path.name, src_dir_fd=fd, dst_dir_fd=fd,
+                            follow_symlinks=False)
+                except FileExistsError:
+                    pass
+            finally:
+                os.unlink(name, dir_fd=fd)
+            os.fsync(fd)
+    return path
+
+
 def read_at(fd, name):
     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
     if not stat.S_ISREG(info.st_mode):

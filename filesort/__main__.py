@@ -9,7 +9,7 @@ from dataclasses import asdict
 
 from . import __version__
 from .core.planner import FolderMode, Status, build_plan
-from .core.config import read_config
+from .core.config import default_rules_path, read_config
 from .core.rules import parse_rules
 
 
@@ -18,7 +18,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=__version__)
     subcommands = parser.add_subparsers(dest="command", required=True)
     gui = subcommands.add_parser("gui", help="Edit rules, preview, apply and undo")
-    gui.add_argument("--rules", required=True, help="Version 1 rules JSON")
+    gui.add_argument("--rules", help="Version 1 rules JSON (default: user configuration)")
     gui.add_argument("--no-layer-shell", action="store_true", help="Use a normal drop window")
     preview = subcommands.add_parser("preview", help="Plan operations without changing any files")
     preview.add_argument("--rules", required=True, help="Version 1 rules JSON")
@@ -26,6 +26,8 @@ def main(argv: list[str] | None = None) -> int:
     preview.add_argument("sources", nargs="+", help="Local files or folders")
     args = parser.parse_args(argv)
     try:
+        if args.rules is None:
+            args.rules = default_rules_path()
         document = read_config(args.rules)
         rules = parse_rules(document)
         if args.command == "gui":

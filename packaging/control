@@ -1,0 +1,12 @@
+Package: filesort
+Version: 0.1.0~dev0
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: filesort contributors <ostr1y@users.noreply.github.com>
+Depends: python3 (>= 3.11), python3-gi, gir1.2-gtk-4.0 (>= 4.10), gir1.2-adw-1 (>= 1.5)
+Suggests: gir1.2-gtk4layershell-1.0
+Homepage: https://github.com/ostr1y/filesort
+Description: Native GTK utility for sorting local files
+ Preview rule-based file moves and confirm, review or undo them in a
+ GTK window. Directory monitoring is enabled only on request.

@@ -8,7 +8,7 @@ from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .config import directory
+from .config import directory, ensure_directory
 from .planner import Fingerprint, PlanEntry, Status
 
 _NAME = "journal.sqlite3"
@@ -126,25 +126,13 @@ class Journal:
         return records
 
 
-def _ensure_directory(path: Path):
-    if not path.is_absolute() or ".." in path.parts:
-        raise ValueError("Expected absolute state path without ..")
-    for parent, name in zip(reversed(path.parents), path.parts[1:], strict=True):
-        with directory(parent) as fd:
-            try:
-                os.mkdir(name, 0o700, dir_fd=fd)
-            except FileExistsError:
-                continue
-            os.fsync(fd)
-
-
 @contextmanager
 def open_journal(state_home: Path | None = None):
     """Open a private Linux state directory, rejecting links and shared files."""
     if state_home is None:
         state_home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
     root = state_home / "filesort"
-    _ensure_directory(root)
+    ensure_directory(root)
     with directory(root) as fd:
         info = os.fstat(fd)
         if info.st_uid != os.geteuid() or info.st_mode & 0o077:

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=filesort
+Comment=Preview and sort local files by rules
+Comment[ru]=Предпросмотр и сортировка файлов по правилам
+Exec=filesort gui
+Icon=io.github.ostr1y.filesort
+Terminal=false
+Categories=Utility;FileTools;
