@@ -92,13 +92,10 @@ class PlanView(Gtk.Box):
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8,
                          margin_start=16, margin_end=16, vexpand=True)
-        header = Gtk.Box(spacing=12)
-        self.summary = Gtk.Label(wrap=True, hexpand=True, xalign=0)
-        header.append(self.summary)
-        self.append(header)
-        self.filter = Gtk.DropDown(valign=Gtk.Align.CENTER)
-        self.filter.update_property([Gtk.AccessibleProperty.LABEL], ["Фильтр по статусу"])
-        header.append(self.filter)
+        self.filters = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=6,
+                                   row_spacing=6, valign=Gtk.Align.START)
+        self.filters.update_property([Gtk.AccessibleProperty.LABEL], ["Фильтр по статусу"])
+        self.append(self.filters)
         factory = Gtk.SignalListItemFactory()
         factory.connect("setup", self.setup)
         factory.connect("bind", self.bind)
@@ -108,15 +105,17 @@ class PlanView(Gtk.Box):
         self.scroll = Gtk.ScrolledWindow(child=self.listing, vexpand=True,
                                          hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.append(self.scroll)
-        self.empty = Gtk.Label(label="Нет записей для этого фильтра.", vexpand=True)
+        self.empty = Gtk.Label(label="В подборке нет записей.", vexpand=True)
         self.append(self.empty)
-        self.filter_signal = self.filter.connect("notify::selected", self.filter_changed)
         self.clear()
 
     def clear(self):
         self.listing.set_model(None)
         self.entries = ()
         self.names = {}
+        self.filter_buttons = {}
+        while child := self.filters.get_first_child():
+            self.filters.remove(child)
         self.set_visible(False)
 
     def show_plan(self, preview):
@@ -124,23 +123,34 @@ class PlanView(Gtk.Box):
         self.entries = preview.entries
         self.names = {rule.id: rule.name for rule in preview.rules}
         counts = Counter(e.status for e in self.entries)
-        self.statuses = [None] + [s for s in LABELS if s != Status.NEEDS_CHOICE or counts[s]]
-        labels = [f"{LABELS[s]} · {counts[s]}" for s in self.statuses[1:]]
-        self.summary.set_text("    ".join(f"{LABELS[s]} · {counts[s]}" for s in self.statuses[1:] if counts[s]))
-        with self.filter.handler_block(self.filter_signal):
-            self.filter.set_model(Gtk.StringList.new([f"Все · {len(self.entries)}", *labels]))
-            self.filter.set_selected(0)
-        self.filter_changed(self.filter, None)
+        self.add_filter(None, "Все", len(self.entries))
+        for status, label in LABELS.items():
+            if counts[status]:
+                self.add_filter(status, label, counts[status])
+        self.select_filter(self.filter_buttons[None], None)
         self.set_visible(True)
 
-    def filter_changed(self, dropdown, _):
-        index = dropdown.get_selected()
-        if index >= len(self.statuses):
-            return
-        status = self.statuses[index]
+    def add_filter(self, status, label, count):
+        button = Gtk.ToggleButton(label=f"{label} · {count}")
+        if status is not None:
+            button.set_group(self.filter_buttons[None])
+        button.connect("clicked", self.select_filter, status)
+        self.filters.append(button)
+        button.get_parent().set_focusable(False)
+        self.filter_buttons[status] = button
+
+    def select_filter(self, button, status):
+        # Keep one active filter, including when «Все» is the only button.
+        if not button.get_active():
+            button.set_active(True)
+        for candidate in self.filter_buttons.values():
+            if candidate == button:
+                candidate.add_css_class("suggested-action")
+            else:
+                candidate.remove_css_class("suggested-action")
         items = [str(i) for i, e in enumerate(self.entries) if not status or status == e.status]
         self.listing.set_model(Gtk.NoSelection(model=Gtk.StringList.new(items)))
-        self.empty.set_visible(not items and bool(self.entries))
+        self.empty.set_visible(not items)
         self.scroll.set_visible(bool(items))
         self.scroll.get_vadjustment().set_value(0)
 

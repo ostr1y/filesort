@@ -4,19 +4,15 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from gtk_test_support import shell
+
+from filesort.core.planner import Status
 from filesort.core.rules import Rule
 
 try:
     import gi
 except ImportError:
     gi = None
-
-shell = None
-if os.environ.get("FILESORT_TEST_LAYER") == "1":
-    from filesort.ui.zone import load_layer_shell
-    shell = load_layer_shell()
-    if shell is None:
-        raise RuntimeError("GTK4 Layer Shell required for layer test")
 
 available = False
 if gi:
@@ -143,7 +139,7 @@ class WindowTests(unittest.TestCase):
             self.skipTest("no display")
         from dataclasses import replace
         from filesort.core.config import encode_rules
-        from filesort.core.planner import FolderMode, Status
+        from filesort.core.planner import FolderMode
         from filesort.ui.preview import explanation
         from filesort.ui.editor import rule_summary
 
@@ -175,16 +171,21 @@ class WindowTests(unittest.TestCase):
         view = win.plan_view
         self.assertEqual([e.status for e in view.entries], [Status.PLANNED, Status.CONFLICT, Status.UNMATCHED])
         self.assertIn("останется на месте", explanation(view.entries[1]))
-        for status in view.statuses[1:]:
-            view.filter.set_selected(view.statuses.index(status))
-            expected = [e for e in view.entries if e.status == status]
+        self.assertEqual(set(view.filter_buttons), {None, Status.PLANNED, Status.CONFLICT, Status.UNMATCHED})
+        self.assertTrue(view.filter_buttons[None].get_active())
+        for status, button in view.filter_buttons.items():
+            button.emit("clicked")
+            expected = [e for e in view.entries if status is None or e.status == status]
             model = view.listing.get_model()
             self.assertEqual([view.entries[int(i.get_string())] for i in model], expected)
-            self.assertIn("Конфликт · 1", view.summary.get_text())
+            self.assertEqual([key for key, chip in view.filter_buttons.items() if chip.get_active()], [status])
+            self.assertEqual(view.filter_buttons[Status.CONFLICT].get_label(), "Конфликт · 1")
             self.assertIn("заблокирован", win.notice.get_text())
             self.assertFalse(win.apply_button.get_sensitive())
             self.assertIsNone(win.preview)
-        view.filter.set_selected(view.statuses.index(Status.CONFLICT))
+        view.filter_buttons[None].emit("clicked")
+        self.assertEqual(view.listing.get_model().get_n_items(), 3)
+        view.filter_buttons[Status.CONFLICT].emit("clicked")
         view.listing.emit("activate", 0)
         dialog = win.get_visible_dialog()
         fields = [box.get_last_child() for box in dialog.get_extra_child()]
@@ -219,7 +220,7 @@ class WindowTests(unittest.TestCase):
         self.assertFalse(win.apply_button.get_sensitive())
         rebuild()
         self.assertIsNone(win.preview)
-        self.assertIn("Конфликт · 1", view.summary.get_text())
+        self.assertEqual(view.filter_buttons[Status.CONFLICT].get_label(), "Конфликт · 1")
         path.write_bytes(b"{}")
         rebuild()
         self.assertIsNone(win.preview)
@@ -272,7 +273,7 @@ class WindowTests(unittest.TestCase):
             source.touch()
             self.assertTrue(window.submit([Gio.File.new_for_path(str(source))]))
             self.wait_for(lambda: not window.busy)
-            self.assertIn("Без правила", window.plan_view.summary.get_text())
+            self.assertEqual(window.plan_view.filter_buttons[Status.UNMATCHED].get_label(), "Без правила · 1")
             saved = window.rules
             path.write_bytes(b"{}")
             editor.try_commit([])
@@ -354,7 +355,7 @@ class WindowTests(unittest.TestCase):
                 elif mode == "cancel":
                     self.assertIn(expected, window.notice.get_text())
                 else:
-                    self.assertIn(expected, window.plan_view.summary.get_text())
+                    self.assertEqual(window.plan_view.filter_buttons[Status.UNCHANGED].get_label(), f"{expected} · 1")
                 self.assertEqual(window.stack.get_visible_child_name(), "preview")
                 self.assertEqual(source.read_text(), "original")
                 self.assertFalse((Path(directory) / source.name).exists())

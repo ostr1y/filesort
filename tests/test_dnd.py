@@ -3,6 +3,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import gtk_test_support  # Load Layer Shell before importing GTK.
+
 try:
     import gi
     gi.require_version("Gtk", "4.0")
