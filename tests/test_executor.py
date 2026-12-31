@@ -33,14 +33,44 @@ class ExecutorTests(unittest.TestCase):
         folder = self.root / "folder"
         folder.mkdir()
         (folder / "child").write_text("inside")
-        self.plan = build_plan([self.file, folder], self.rules, FolderMode.WHOLE)
+        other = self.root / "other"
+        other.write_text("ok")
+        self.plan = build_plan([self.file, folder, other], self.rules, FolderMode.WHOLE)
+        self.assertEqual(self.plan[1].status, Status.PLANNED)
         self.plan += (replace(self.plan[0], status=Status.UNMATCHED),)
         self.file.write_text("changed")
-        self.assertEqual(len(self.execute()), 2)
-        done, failed = self.journal.history()
+        self.assertEqual(len(self.execute()), 3)
+        done, denied, failed = self.journal.history()
         self.assertEqual((done.state, failed.state), ("completed", "failed"))
         self.assertEqual(self.file.read_text(), "changed")
-        self.assertEqual((self.dst / "folder/child").read_text(), "inside")
+        self.assertEqual(denied.state, "failed")
+        self.assertIn("folder undo", denied.error)
+        self.assertEqual((folder / "child").read_text(), "inside")
+        self.assertFalse((self.dst / "folder").exists())
+        self.assertEqual((self.dst / "other").read_text(), "ok")
+
+    def test_source_swapped_at_rename_stops_batch_without_recovery(self):
+        other = self.root / "other"
+        other.write_text("untouched")
+        self.plan = build_plan([self.file, other], self.rules)
+        saved = self.root / "saved"
+        rename = executor._rename
+
+        def race(*args):
+            self.file.rename(saved)
+            self.file.write_text("substitute")
+            rename(*args)
+
+        with patch.object(executor, "_rename", race):
+            with self.assertRaisesRegex(ValueError, "unexpected object"):
+                self.execute()
+        with open_journal(self.root / "state") as reader:
+            record, = reader.history()
+            self.assertEqual(record.state, "intent")
+        self.assertEqual(saved.read_text(), "data")
+        self.assertEqual(self.target.read_text(), "substitute")
+        self.assertFalse(self.file.exists())
+        self.assertEqual(other.read_text(), "untouched")
 
     def test_committed_intent_then_result(self):
         rename = executor._rename

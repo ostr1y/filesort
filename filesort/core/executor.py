@@ -41,20 +41,19 @@ def _snapshot(fd: int, name: str) -> Fingerprint:
 def _validate(entry: PlanEntry, rules: tuple[Rule, ...], src: int, dst: int):
     source, target = Path(entry.source), Path(entry.target)
     info = os.stat(source.name, dir_fd=src, follow_symlinks=False)
-    folder = stat.S_ISDIR(info.st_mode)
-    if not (folder or stat.S_ISREG(info.st_mode)):
+    if stat.S_ISDIR(info.st_mode):
+        raise ValueError("Whole-folder moves disabled until folder undo is safe")
+    if not stat.S_ISREG(info.st_mode):
         raise ValueError("unsupported source type")
     if Fingerprint.from_stat(info) != entry.fingerprint:
         raise ValueError("source changed")
-    metadata = FileInfo(source.name, folder, info.st_size, date.fromtimestamp(info.st_mtime))
+    metadata = FileInfo(source.name, False, info.st_size, date.fromtimestamp(info.st_mtime))
     rule = next((r for r in rules if r.matches(metadata)), None)
     if rule is None or rule.id != entry.rule_id:
         raise ValueError("matching rule changed")
     destination = Path(rule.destination).expanduser()
     if destination != target.parent or target.name != source.name or destination == Path("/"):
         raise ValueError("invalid target")
-    if folder and destination.is_relative_to(source):
-        raise ValueError("destination inside source")
     if info.st_dev != os.fstat(dst).st_dev:
         raise OSError(errno.EXDEV, "cross-device move unsupported")
     try:

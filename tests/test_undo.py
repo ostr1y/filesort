@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from filesort.core import executor
 from filesort.core.journal import open_journal
-from filesort.core.planner import FolderMode, build_plan
+from filesort.core.planner import Fingerprint, FolderMode, build_plan
 from filesort.core.rules import Rule
 from filesort.core.undo import undo
 
@@ -84,7 +84,11 @@ class UndoTests(unittest.TestCase):
         folder = self.root / "folder"
         folder.mkdir()
         self.a.rename(folder / "a")
-        self.move(folder)
+        # Simulate an existing F-009 record from before the directory guard.
+        entry, = build_plan([folder], self.rules, FolderMode.WHOLE)
+        move_id = self.j.intent("batch", entry)
+        moved = folder.rename(self.dst / "folder")
+        self.j.complete(move_id, Fingerprint.from_stat(moved.stat()))
         (self.dst / "folder/a").write_text("changed")
         undo(self.j, "batch")
         self.assertIn("folder contents", self.j.history()[0].error)
