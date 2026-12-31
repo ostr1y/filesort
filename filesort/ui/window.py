@@ -9,6 +9,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 from ..core.planner import FolderMode, Status, build_plan
+from .dnd import file_drop_target
 from .editor import Editor
 
 
@@ -75,8 +76,7 @@ class Window(Adw.ApplicationWindow):
         self.stack.add_titled(page, "preview", "Предпросмотр")
         self.editor = Editor(self, path, document)
         self.stack.add_titled(self.editor, "rules", "Правила")
-        self.drop_target = Gtk.DropTarget.new(Gdk.FileList, Gdk.DragAction.COPY)
-        self.drop_target.connect("drop", self.drop)
+        self.drop_target = file_drop_target(self.submit)
         self.add_controller(self.drop_target)
 
     def show_text(self, message):
@@ -95,9 +95,6 @@ class Window(Adw.ApplicationWindow):
         except GLib.Error as exc:
             if not exc.matches(Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED):
                 self.show_text(display(str(exc)))
-
-    def drop(self, target, value, x, y):
-        return self.submit(value.get_files())
 
     def submit(self, files):
         if self.busy:

@@ -93,10 +93,23 @@ class WindowTests(unittest.TestCase):
             self.addCleanup(window.destroy)
             window.present()
             window.stack.set_visible_child_name("rules")
+            self.assertEqual(window.drop_target.get_widget(), window)
+            stream = Gio.MemoryInputStream.new_from_data((source.as_uri() + "\r\n").encode())
+            results = []
+            Gdk.content_deserialize_async(stream, "text/uri-list", Gdk.FileList,
+                                          GLib.PRIORITY_DEFAULT, None,
+                                          lambda obj, result: results.append(result))
+            self.wait_for(lambda: bool(results))
+            ok, selection = Gdk.content_deserialize_finish(results.pop())
+            self.assertTrue(ok)
+            self.assertTrue(window.drop_target.emit("drop", selection, 0., 0.))
+            self.wait_for(lambda: not window.busy)
+            self.assertEqual(window.stack.get_visible_child_name(), "preview")
+            self.assertIn("a b.txt", window.output.props.text)
             files = Gdk.FileList.new_from_array([Gio.File.new_for_path(str(folder))])
             for mode, expected in (("cancel", "отменён"), ("contents", "a b.txt"),
                                    ("whole", "Без изменений")):
-                self.assertTrue(window.drop(None, files, 0, 0))
+                self.assertTrue(window.drop_target.emit("drop", files, 0., 0.))
                 self.assertFalse(window.submit([]))
                 self.wait_for(window.get_visible_dialog)
                 dialog = window.get_visible_dialog()
