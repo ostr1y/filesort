@@ -66,3 +66,12 @@ class DropTests(unittest.TestCase):
         self.drop.read_value_async.call_args.args[-1](self.drop, None)
         self.submit.assert_called_once_with(self.drop.read_value_finish.return_value.get_files())
         self.drop.finish.assert_called_once_with(0)
+
+    def test_failed_preview_still_finishes_transfer(self):
+        self.drop.get_formats.return_value = Gdk.ContentFormats.new_for_gtype(Gdk.FileList)
+        self.drop.get_actions.return_value = Gdk.DragAction.COPY
+        self.submit.side_effect = RuntimeError("preview failed")
+        _read_files(self.target, self.drop, 0, 0, self.submit, self.error)
+        with self.assertRaisesRegex(RuntimeError, "preview failed"):
+            self.drop.read_value_async.call_args.args[-1](self.drop, None)
+        self.drop.finish.assert_called_once_with(0)

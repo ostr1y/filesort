@@ -19,8 +19,12 @@ def _accept_files(target, drop):
 def _read_files(target, drop, x, y, submit, show_error):
     def finish(files):
         # Preview only reads metadata. A stale MOVE must never be acknowledged.
-        accepted = submit(files)
-        drop.finish(_COPY if accepted and drop.get_actions() & _COPY else Gdk.DragAction(0))
+        action = Gdk.DragAction(0)
+        try:
+            if submit(files) and drop.get_actions() & _COPY:
+                action = _COPY
+        finally:
+            drop.finish(action)
 
     def failed(error):
         drop.finish(Gdk.DragAction(0))

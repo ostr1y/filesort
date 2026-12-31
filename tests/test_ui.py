@@ -1,3 +1,4 @@
+import os
 import time
 import unittest
 from pathlib import Path
@@ -9,6 +10,13 @@ try:
     import gi
 except ImportError:
     gi = None
+
+shell = None
+if os.environ.get("FILESORT_TEST_LAYER") == "1":
+    from filesort.ui.zone import load_layer_shell
+    shell = load_layer_shell()
+    if shell is None:
+        raise RuntimeError("GTK4 Layer Shell required for layer test")
 
 available = False
 if gi:
@@ -89,7 +97,7 @@ class WindowTests(unittest.TestCase):
             folder.mkdir()
             source = folder / "a b.txt"
             source.write_text("original")
-            window = Window(app, (Rule("all", "Все", directory, match_all=True),), folder.parent / "rules.json", b"")
+            window = Window(app, (Rule("all", "Все", directory, match_all=True),), folder.parent / "rules.json", b"", shell)
             self.addCleanup(window.destroy)
             window.present()
             window.stack.set_visible_child_name("rules")
@@ -100,7 +108,15 @@ class WindowTests(unittest.TestCase):
                 window.zone_button.set_active(True)
             zone = window.zone
             self.assertTrue(zone.get_visible())
-            self.assertEqual(zone.get_transient_for(), window)
+            if shell is None:
+                self.assertEqual(zone.get_transient_for(), window)
+            else:
+                self.assertTrue(shell.is_layer_window(zone))
+                self.assertEqual(shell.get_keyboard_mode(zone), shell.KeyboardMode.NONE)
+                self.assertEqual(shell.get_exclusive_zone(zone), 0)
+                self.assertEqual(shell.get_layer(zone), shell.Layer.TOP)
+                for edge in (shell.Edge.BOTTOM, shell.Edge.RIGHT):
+                    self.assertTrue(shell.get_anchor(zone, edge))
             self.assertEqual(zone.drop_target.get_widget(), zone)
             zone.close()
             self.assertFalse(window.zone_button.get_active())

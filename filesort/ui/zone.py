@@ -39,7 +39,7 @@ def configure_layer(window, shell):
 
 
 def create_zone(owner, shell):
-    from .dnd import Gtk, file_drop_target
+    from .dnd import GLib, Gtk, file_drop_target
 
     window = Gtk.Window(application=owner.get_application(), title="filesort · Зона сброса",
                         resizable=False, hide_on_close=True)
@@ -58,8 +58,15 @@ def create_zone(owner, shell):
     def submit(files):
         if owner.busy or owner.get_visible_dialog() is not None:
             return False
-        owner.present()
-        return owner.submit(files)
+        accepted = owner.submit(files)
+        # Let GTK finish the Wayland transfer before requesting focus.
+        GLib.idle_add(present_owner)
+        return accepted
+
+    def present_owner():
+        if owner.get_visible():
+            owner.present()
+        return False
 
     def report(message):
         if not owner.busy:

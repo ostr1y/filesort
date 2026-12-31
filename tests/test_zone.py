@@ -43,7 +43,10 @@ class ZoneTests(unittest.TestCase):
             window.add_controller.assert_called_once_with(target.return_value)
             submit, report = target.call_args.args
             files = [Mock()]
-            self.assertTrue(submit(files))
+            with patch.object(dnd.GLib, "idle_add") as idle:
+                self.assertTrue(submit(files))
+                owner.present.assert_not_called()
+                idle.call_args.args[0]()
             owner.present.assert_called_once()
             owner.submit.assert_called_once_with(files)
             report("Ошибка")
