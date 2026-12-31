@@ -12,3 +12,4 @@
 - F-005. Команда git branch -m main снова получила read-only на HEAD.lock. GTK Broadway доступен через gtk4-broadwayd с временным Unix-сокетом вне песочницы. В этой конфигурации прошли 20 тестов, PyGObject выдал DeprecationWarning для asyncio.get_event_loop_policy. Broadway не проверяет интеграцию с Hyprland.
 - F-005/F-006. Вне песочницы доступен Wayland. При GDK_BACKEND=wayland и GSETTINGS_BACKEND=memory прошли 24 теста. Внутри песочницы два оконных теста пропускаются. Сохраняются предупреждения PyGObject об asyncio и ограничение записи .git.
 - Обновление F-002. Ограничение записи .git снято. Настроены main и HTTPS origin. Для создания репозитория требуется отдельная авторизация GitHub CLI. Прежние блокировки описаны выше для истории.
+- F-002 завершена. Авторизация GitHub CLI подтверждена, публичный репозиторий создан, main отслеживает origin/main. CLI запускался из временного каталога без системной установки, для push использован разовый credential helper.
