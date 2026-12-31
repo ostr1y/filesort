@@ -44,7 +44,8 @@ class Record:
 
 
 class Journal:
-    def __init__(self, database: sqlite3.Connection):
+    def __init__(self, database: sqlite3.Connection, root: Path):
+        self.root = root
         self._db = database
 
     def intent(self, batch: str, entry: PlanEntry) -> int:
@@ -143,4 +144,4 @@ def open_journal(state_home: Path | None = None):
                 raise RuntimeError("SQLite synchronous EXTRA unavailable")
             db.execute(_SCHEMA)
             os.fsync(fd)
-            yield Journal(db)
+            yield Journal(db, root)
