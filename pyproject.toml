@@ -1,0 +1,11 @@
+[project]
+name = "filesort"
+version = "0.1.0.dev0"
+description = "Native Linux file sorting utility"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = []
+
+[project.scripts]
+filesort = "filesort.__main__:main"

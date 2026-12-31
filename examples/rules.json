@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "images",
+      "name": "Images",
+      "extensions": ["jpg", "jpeg", "png", "webp"],
+      "destination": "~/Pictures"
+    },
+    {
+      "id": "documents",
+      "name": "Documents",
+      "extensions": ["pdf", "docx", "odt", "txt"],
+      "destination": "~/Documents"
+    }
+  ]
+}
