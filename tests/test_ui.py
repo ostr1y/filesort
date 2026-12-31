@@ -87,6 +87,55 @@ class WindowTests(unittest.TestCase):
             finally:
                 window.destroy()
 
+    def test_template_dialog_and_empty_monitor_shutdown(self):
+        if not Gdk.Display.get_default():
+            self.skipTest("no display")
+        from unittest.mock import patch
+        from filesort.core.profiles import MAIN, load_profiles
+        from filesort.ui.templates import XDG_DIRECTORIES
+
+        app = Adw.Application(application_id="io.github.ostr1y." + self._testMethodName,
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register()
+        with TemporaryDirectory() as directory, patch.dict(os.environ, XDG_CONFIG_HOME=directory):
+            root = Path(directory)
+            inbox, docs = root / "inbox", root / "Документы"
+            inbox.mkdir()
+            docs.mkdir()
+            profiles = load_profiles()
+            window = Window(app, (), profiles.path, profiles.document, shell, profiles)
+            try:
+                window.present()
+                window.monitor.start([str(inbox)])
+                self.assertFalse(window.monitor.queue.ready)
+                window.editor.commit([Rule("pdf", "PDF", str(docs), extensions=("pdf",))])
+                self.assertIsNone(window.monitor.queue)
+                self.assertFalse(window.monitor.watches)
+                original = profiles.path.read_bytes()
+                window.monitor.start([str(inbox)])
+                with patch.object(GLib, "get_user_special_dir", side_effect=lambda folder:
+                                  str(docs) if folder == XDG_DIRECTORIES["documents"] else None):
+                    window.editor.template_button.emit("clicked")
+                dialog = window.get_visible_dialog()
+                self.assertEqual(dialog.rows[0][3].get_text(), str(docs))
+                self.assertEqual(dialog.rows[1][3].get_text(), "")
+                dialog.create.emit("clicked")
+                self.assertTrue(dialog.error.get_text())
+                self.assertEqual(load_profiles().active, MAIN)
+                self.assertIsNotNone(window.monitor.queue)
+                for _, _, include, _ in dialog.rows[1:]:
+                    include.set_active(False)
+                dialog.create.emit("clicked")
+                self.assertIsNone(window.monitor.queue)
+                self.assertFalse(window.monitor.watches)
+                self.assertIsNone(window.preview)
+                self.assertNotEqual(load_profiles().active, MAIN)
+                self.assertEqual(window.rules[0].destination, str(docs))
+                self.assertEqual(profiles.path.read_bytes(), original)
+                self.assertFalse(list(docs.iterdir()))
+            finally:
+                window.destroy()
+
     def test_editor(self):
         if not Gdk.Display.get_default():
             self.skipTest("no display")

@@ -8,6 +8,7 @@ from gi.repository import Adw, Gtk
 from ..core.config import check_destination, save_rules
 from ..core.profiles import MAIN
 from ..core.rules import Rule, parse_rules
+from .templates import TemplateDialog
 
 
 FIELDS = {
@@ -117,6 +118,9 @@ class Editor(Gtk.Box):
                 button.connect("clicked", self.profile_dialog, action)
                 setattr(self, action + "_profile", button)
                 bar.append(button)
+            self.template_button = Gtk.Button(label="Из шаблона…")
+            self.template_button.connect("clicked", self.open_template)
+            bar.append(self.template_button)
             self.select_signal = self.selector.connect("notify::selected", self.select_profile)
             self.refresh_profiles()
             self.append(bar)
@@ -174,15 +178,19 @@ class Editor(Gtk.Box):
         if response == "confirm":
             self.change_profile(action, field.get_text() if field else "")
 
-    def change_profile(self, action, value=""):
+    def open_template(self, button):
+        if not self.window.busy and self.window.get_visible_dialog() is None:
+            TemplateDialog(self).present(self.window)
+
+    def change_profile(self, action, value="", *, rules=None, error=None):
         try:
             if self.window.busy:
                 raise RuntimeError("Дождитесь завершения операции.")
-            profiles = self.profiles.change(action, value, document=self.document)
+            profiles = self.profiles.change(action, value, document=self.document, rules=rules)
         except (OSError, ValueError, RuntimeError) as exc:
-            self.error.set_text(str(exc))
+            (self.error if error is None else error).set_text(str(exc))
             self.refresh_profiles(rebuild=False)
-            return
+            return False
         self.profiles = profiles
         self.path, self.document = profiles.path, profiles.document
         self.window.rules = parse_rules(self.document)
@@ -192,6 +200,7 @@ class Editor(Gtk.Box):
         self.error.set_text(profiles.warning)
         self.refresh_profiles(rebuild=action != "select")
         self.refresh()
+        return True
 
     def refresh(self):
         page = Adw.PreferencesPage()

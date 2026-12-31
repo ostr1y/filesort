@@ -9,7 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from .config import EMPTY_RULES, default_rules_path, directory, read_at, rules_path, write_at
+from .config import (
+    EMPTY_RULES, check_destination, default_rules_path, directory, encode_rules, read_at,
+    rules_path, write_at,
+)
 from .rules import parse_rules
 
 MAIN = "main"
@@ -62,7 +65,7 @@ class Profiles:
     def path(self):
         return self.root / filename(self.active)
 
-    def change(self, action, value="", *, document=None):
+    def change(self, action, value="", *, document=None, rules=None):
         """Serialize index edits and reject stale dialogs or other writers."""
         names = dict(self.names)
         active = self.active
@@ -83,8 +86,13 @@ class Profiles:
                        for key, existing in names.items() if action == "create" or key != active):
                     raise ValueError("Профиль с таким названием уже существует.")
                 if action == "create":
+                    data = EMPTY_RULES
+                    if rules is not None:
+                        data = encode_rules(rules)
+                        for rule in parse_rules(data):
+                            check_destination(rule.destination)
                     active = uuid4().hex
-                    write_at(fd, filename(active), EMPTY_RULES, create=True)
+                    write_at(fd, filename(active), data, create=True)
                 names[active] = name
             elif action == "delete":
                 if active == MAIN:

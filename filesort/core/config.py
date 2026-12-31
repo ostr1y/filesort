@@ -109,14 +109,17 @@ def check_destination(value):
         pass
 
 
-def save_rules(path, rules, original):
-    """Update an existing document only. Serialize cooperating writers."""
-
+def encode_rules(rules):
     from .rules import validate_rules
 
     records = [asdict(rule) for rule in validate_rules(rules)]
-    data = (json.dumps({"version": 1, "rules": records}, ensure_ascii=False,
+    return (json.dumps({"version": 1, "rules": records}, ensure_ascii=False,
                        default=date.isoformat, indent=2) + "\n").encode()
+
+
+def save_rules(path, rules, original):
+    """Update an existing document only. Serialize cooperating writers."""
+    data = encode_rules(rules)
     path = Path(path).expanduser().absolute()
     with directory(path.parent) as fd:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
