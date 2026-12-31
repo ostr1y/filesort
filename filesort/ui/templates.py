@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from gi.repository import Adw, GLib, Gtk
+from gi.repository import Adw, GLib, Gtk, Pango
 
 from ..core.templates import TEMPLATES, suggested_destination, template_rules
 
@@ -24,7 +24,7 @@ class TemplateDialog(Adw.Dialog):
         self.set_child(layout)
         header = Adw.HeaderBar()
         layout.add_top_bar(header)
-        self.create = Gtk.Button(label="Создать профиль", css_classes=["suggested-action"])
+        self.create = Gtk.Button(label="Создать", css_classes=["suggested-action"])
         self.create.connect("clicked", self.save)
         header.pack_end(self.create)
         page = Adw.PreferencesPage()
@@ -40,7 +40,8 @@ class TemplateDialog(Adw.Dialog):
             description="Выберите существующую папку или снимите отметку с категории.",
         )
         page.add(self.categories)
-        self.error = Gtk.Label(wrap=True, css_classes=["error"], margin_bottom=8)
+        self.error = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                               css_classes=["error"], margin_start=12, margin_end=12, margin_bottom=8)
         layout.add_bottom_bar(self.error)
         self.rows = []
         self.template.connect("notify::selected", self.refresh)
@@ -64,6 +65,8 @@ class TemplateDialog(Adw.Dialog):
                 GLib.get_user_special_dir(XDG_DIRECTORIES[category.destination]), Path(GLib.get_home_dir()),
             ))
             choose = Gtk.Button(label="Выбрать…", valign=Gtk.Align.CENTER)
+            choose.update_property([Gtk.AccessibleProperty.LABEL],
+                                   [f"Выбрать папку для категории «{category.title}»"])
             choose.connect("clicked", self.choose, target)
             target.add_suffix(choose)
             include.bind_property("active", target, "sensitive", 0)

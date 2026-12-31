@@ -17,9 +17,10 @@ class History(Gtk.Box):
         self.batches = {}
         self.pending = False
         bar = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
-        self.selector = Gtk.DropDown()
+        self.selector = Gtk.DropDown(visible=False, margin_start=16, margin_end=16)
+        self.selector.update_property([Gtk.AccessibleProperty.LABEL], ["Подборка"])
         self.selector.connect("notify::selected", self.render)
-        bar.append(self.selector)
+        self.append(self.selector)
         reload = Gtk.Button(label="Обновить")
         reload.connect("clicked", refresh)
         bar.append(reload)
@@ -27,6 +28,7 @@ class History(Gtk.Box):
         self.undo.connect("clicked", confirm)
         bar.append(self.undo)
         self.append(bar)
+        self.undo.set_visible(False)
         self.notice = Gtk.Label(label="Нажмите «Обновить», чтобы открыть журнал.", wrap=True)
         self.append(self.notice)
         view = Gtk.TextView(editable=False, wrap_mode=Gtk.WrapMode.WORD_CHAR,
@@ -44,6 +46,8 @@ class History(Gtk.Box):
         self.notice.set_text(message.strip())
         keys = list(self.batches)
         self.selector.set_model(Gtk.StringList.new([escaped(k) for k in keys]))
+        self.selector.set_visible(bool(keys))
+        self.undo.set_visible(bool(keys))
         if batch in keys:
             self.selector.set_selected(keys.index(batch))
         self.render()

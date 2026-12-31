@@ -3,7 +3,7 @@
 from datetime import date
 from uuid import uuid4
 
-from gi.repository import Adw, Gtk
+from gi.repository import Adw, Gtk, Pango
 
 from ..core.config import check_destination, save_rules
 from ..core.profiles import MAIN
@@ -55,7 +55,9 @@ class Form(Adw.Dialog):
         self.all = Adw.SwitchRow(title="Все объекты без условий",
                                  active=bool(self.rule and self.rule.match_all))
         group.add(self.all)
-        self.error = Gtk.Label(wrap=True, css_classes=["error"])
+        self.error = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["error"])
+        self.error.connect("notify::label", lambda label, _: label.set_visible(bool(label.get_text())))
+        self.error.set_visible(False)
         layout.add_bottom_bar(self.error)
 
     def build(self):
@@ -98,8 +100,23 @@ class Form(Adw.Dialog):
         self.close()
 
 
+def profile_factory():
+    def setup(factory, item):
+        item.set_child(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE))
+
+    def bind(factory, item):
+        name = item.get_item().get_string()
+        item.get_child().set_text(name)
+        item.get_child().set_tooltip_text(name)
+
+    factory = Gtk.SignalListItemFactory()
+    factory.connect("setup", setup)
+    factory.connect("bind", bind)
+    return factory
+
+
 class Editor(Gtk.Box):
-    def __init__(self, window, path, document, profiles=None):
+    def __init__(self, window, path, document, profiles, compact):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.window = window
         self.path = path
@@ -107,24 +124,36 @@ class Editor(Gtk.Box):
         self.profiles = profiles
         if profiles:
             bar = Gtk.Box(spacing=6, margin_top=8, margin_start=12, margin_end=12)
+            current = Gtk.Box(spacing=6, hexpand=True)
+            actions = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+            bar.append(current)
+            bar.append(actions)
+            compact.add_setter(bar, "orientation", Gtk.Orientation.VERTICAL)
             label = Gtk.Label(label="_Профиль", use_underline=True)
-            self.selector = Gtk.DropDown(hexpand=True)
+            self.selector = Gtk.DropDown(hexpand=True, factory=profile_factory())
             label.set_mnemonic_widget(self.selector)
-            bar.append(label)
-            bar.append(self.selector)
-            for action, title in (("create", "Новый…"), ("rename", "Переименовать…"),
-                                  ("delete", "Удалить…")):
-                button = Gtk.Button(label=title)
+            current.append(label)
+            current.append(self.selector)
+            for action, title in (("create", "Новый…"), ("rename", "Переименовать профиль"),
+                                  ("delete", "Удалить профиль")):
+                if action == "create":
+                    button = Gtk.Button(label=title)
+                else:
+                    icon = "document-edit-symbolic" if action == "rename" else "user-trash-symbolic"
+                    button = Gtk.Button(icon_name=icon, tooltip_text=title)
+                    button.update_property([Gtk.AccessibleProperty.LABEL], [title])
                 button.connect("clicked", self.profile_dialog, action)
                 setattr(self, action + "_profile", button)
-                bar.append(button)
+                (actions if action == "create" else current).append(button)
             self.template_button = Gtk.Button(label="Из шаблона…")
             self.template_button.connect("clicked", self.open_template)
-            bar.append(self.template_button)
+            actions.append(self.template_button)
             self.select_signal = self.selector.connect("notify::selected", self.select_profile)
             self.refresh_profiles()
             self.append(bar)
-        self.error = Gtk.Label(wrap=True, css_classes=["error"])
+        self.error = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["error"])
+        self.error.connect("notify::label", lambda label, _: label.set_visible(bool(label.get_text())))
+        self.error.set_visible(False)
         self.append(self.error)
         self.scroll = Gtk.ScrolledWindow(vexpand=True)
         self.append(self.scroll)
@@ -161,15 +190,22 @@ class Editor(Gtk.Box):
         if action == "delete":
             dialog.set_body(f"Правила профиля «{name}» будут удалены. Откроется основной профиль.")
         else:
-            field = Gtk.Entry(placeholder_text="Название профиля", max_length=80)
+            field = Gtk.Entry(max_length=80, activates_default=True)
             if action == "rename":
                 field.set_text(name)
-            dialog.set_extra_child(field)
+            form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            form.append(Gtk.Label(label="_Название профиля", use_underline=True,
+                                  mnemonic_widget=field, xalign=0))
+            form.append(field)
+            dialog.set_extra_child(form)
+            dialog.set_focus(field)
         dialog.add_response("cancel", "Отмена")
         dialog.add_response("confirm", "Удалить" if action == "delete" else "Сохранить")
         if action == "delete":
             dialog.set_response_appearance("confirm", Adw.ResponseAppearance.DESTRUCTIVE)
-        dialog.set_default_response("cancel")
+        else:
+            dialog.set_response_appearance("confirm", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("cancel" if action == "delete" else "confirm")
         dialog.set_close_response("cancel")
         dialog.connect("response", self.profile_response, action, field)
         dialog.present(self.window)
@@ -204,15 +240,16 @@ class Editor(Gtk.Box):
 
     def refresh(self):
         page = Adw.PreferencesPage()
-        group = Adw.PreferencesGroup(title="Первое совпадение определяет назначение",
-                                     description=f"Изменения сохраняются сразу в {self.path}")
+        group = Adw.PreferencesGroup(title="Порядок правил",
+                                     description=f"Действует первое совпадение. Изменения сохраняются сразу в {self.path}")
         page.add(group)
-        add = Gtk.Button(label="Добавить")
+        add = Gtk.Button(label="Добавить…", valign=Gtk.Align.CENTER)
         add.connect("clicked", self.edit, None)
         group.set_header_suffix(add)
         for i, rule in enumerate(self.window.rules):
             title = f"{i + 1}. {rule.name}" + ("" if rule.enabled else " · отключено")
-            row = Adw.ActionRow(use_markup=False, title=title, subtitle=f"{rule.id} → {rule.destination}")
+            row = Adw.ActionRow(use_markup=False, title=title, subtitle=str(rule.destination),
+                                tooltip_text=f"{rule.id} → {rule.destination}")
             group.add(row)
             for icon, label, handler, extra in (
                 ("go-up-symbolic", "Выше", self.move, (-1,)),
@@ -222,6 +259,7 @@ class Editor(Gtk.Box):
             ):
                 button = Gtk.Button(icon_name=icon, tooltip_text=label, valign=Gtk.Align.CENTER,
                                     css_classes=["flat"])
+                button.update_property([Gtk.AccessibleProperty.LABEL], [f"{label} · {rule.name}"])
                 if extra:
                     button.set_sensitive(0 <= i + extra[0] < len(self.window.rules))
                 button.connect("clicked", handler, i, *extra)

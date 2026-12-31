@@ -444,6 +444,35 @@ class WindowTests(unittest.TestCase):
         panel.stop()
         self.assertFalse(panel.watches)
 
+    def test_compact_window_with_long_profile(self):
+        if not Gdk.Display.get_default():
+            self.skipTest("no display")
+        from unittest.mock import patch
+        from filesort.core.profiles import load_profiles
+
+        app = Adw.Application(application_id="io.github.ostr1y.compact",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register()
+        root = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=root))
+        profiles = load_profiles().change("create", "Ш" * 80)
+        win = Window(app, (), profiles.path, profiles.document, shell, profiles)
+        self.addCleanup(win.destroy)
+        win.set_default_size(480, 390)
+        win.present()
+        self.wait_for(lambda: win.get_mapped() and win.get_width() > 0)
+        self.assertFalse(win.apply_button.get_visible())
+        self.assertFalse(win.history.selector.get_visible())
+        win.stack.set_visible_child_name("rules")
+        self.wait_for(win.editor.get_mapped)
+        self.wait_for(lambda: not win.buttons.get_mapped())
+        self.assertLessEqual(win.get_content().measure(Gtk.Orientation.HORIZONTAL, -1).minimum, 480)
+        win.editor.create_profile.emit("clicked")
+        dialog = win.get_visible_dialog()
+        field = dialog.get_extra_child().get_last_child()
+        self.assertTrue(dialog.get_focus() == field or dialog.get_focus().is_ancestor(field))
+        dialog.force_close()
+
     def test_theme_tabs_and_cancel_hidden_drop(self):
         if not Gdk.Display.get_default():
             self.skipTest("no display")

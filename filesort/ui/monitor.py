@@ -5,7 +5,7 @@ from threading import Thread
 from time import monotonic
 from uuid import uuid4
 
-from gi.repository import Adw, Gio, GLib, Gtk
+from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
 from ..core import operations
 from ..core.config import check_destination, read_config
@@ -25,7 +25,8 @@ class Monitor(Gtk.Box):
         self.auto = False
         self.planning = False
         self.snapshot = {}
-        bar = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+        bar = Gtk.FlowBox(column_spacing=6, row_spacing=6, halign=Gtk.Align.CENTER,
+                          selection_mode=Gtk.SelectionMode.NONE, min_children_per_line=1)
         self.append(bar)
         self.start_button = Gtk.Button(label="Наблюдать за папками…")
         self.stop_button = Gtk.Button(label="Остановить")
@@ -35,8 +36,8 @@ class Monitor(Gtk.Box):
                                 (self.auto_button, self.request_auto), (self.review, self.open_plan)):
             button.connect("clicked", handler)
             bar.append(button)
-        self.roots = Gtk.Label(wrap=True, selectable=True)
-        self.status = Gtk.Label(wrap=True)
+        self.roots = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, selectable=True)
+        self.status = Gtk.Label(wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         self.resume = Gtk.Button(label="Сбросить ручной план и продолжить авто", visible=False,
                                  halign=Gtk.Align.CENTER)
         self.resume.connect("clicked", self.resume_auto)
@@ -47,6 +48,12 @@ class Monitor(Gtk.Box):
         self.output = view.get_buffer()
         self.append(Gtk.ScrolledWindow(child=view, vexpand=True))
         self.stop()
+
+    def show_controls(self, watching):
+        self.start_button.get_parent().set_visible(not watching)
+        for control in (self.stop_button, self.auto_button, self.review):
+            control.get_parent().set_visible(watching)
+        self.start_button.set_sensitive(not watching)
 
     def choose(self, button):
         Gtk.FileDialog(title="Наблюдать только за новыми событиями").select_multiple_folders(
@@ -75,7 +82,7 @@ class Monitor(Gtk.Box):
             self.stop()
             raise
         self.roots.set_text("\n".join(str(p) for p in roots))
-        self.start_button.set_sensitive(False)
+        self.show_controls(True)
         self.stop_button.set_sensitive(True)
         self.auto_button.set_sensitive(True)
         self.status.set_text("Только предпросмотр · Ожидание новых событий без обхода подпапок.")
@@ -91,7 +98,7 @@ class Monitor(Gtk.Box):
         self.watches.clear()
         self.auto = False
         self.snapshot = {}
-        self.start_button.set_sensitive(True)
+        self.show_controls(False)
         self.resume.set_visible(False)
         self.stop_button.set_sensitive(False)
         self.auto_button.set_sensitive(False)
