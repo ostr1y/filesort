@@ -32,3 +32,26 @@ class DropTests(unittest.TestCase):
             self.assertTrue(target.emit("drop", selection, 0., 0.))
             self.assertEqual(batches, [[str(path) for path in paths]])
             self.assertFalse(target.emit("drop", selection, 0., 0.))
+
+    def test_initial_move_negotiates_copy_only(self):
+        from unittest.mock import Mock
+        from filesort.ui.dnd import _accept_files, _submit_files
+
+        submit = Mock(return_value=True)
+        target = file_drop_target(submit)
+        drop = Mock()
+        drop.get_actions.return_value = Gdk.DragAction.MOVE
+        drop.get_formats.return_value = target.get_formats()
+        self.assertTrue(_accept_files(target, drop))
+        for signal in ("enter", "motion"):
+            self.assertEqual(target.emit(signal, 1., 1.), Gdk.DragAction.COPY)
+        controller = Mock()
+        controller.get_current_drop.return_value = drop
+        value = Mock()
+        self.assertFalse(_submit_files(controller, value, 1., 1., submit))
+        submit.assert_not_called()
+        drop.get_actions.return_value = Gdk.DragAction.COPY
+        self.assertTrue(_submit_files(controller, value, 1., 1., submit))
+        submit.assert_called_once_with(value.get_files())
+        drop.get_formats.return_value = Gdk.ContentFormats.new(["text/plain"])
+        self.assertFalse(_accept_files(target, drop))
